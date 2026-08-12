@@ -68,6 +68,13 @@ node harness/verify.mjs <name> --quick      # ~15s: does it still LOAD, is the c
                                             #   any edit you were about to call done without looking —
                                             #   a world sat broken for a whole round because a string
                                             #   replace missed and nothing had loaded it since
+node harness/probe.mjs <name> --scout x,y,z --dist 0.3   # WHERE can this point be seen from? one ray per
+                                            #   candidate, so a whole sphere of viewpoints costs less than one
+                                            #   screenshot. A camera inside a wall and a camera looking at a wall
+                                            #   render the same rectangle — hunting a viewpoint by re-rendering
+                                            #   is a slot machine, and this is the way out of it
+node harness/probe.mjs <name> --look a,b,c --at x,y,z   # is that sight line clear, and what blocks it
+node harness/probe.mjs <name> --rows        # evenly spaced rows of instances that are inside each other
 node harness/verify.mjs <name>              # console errors / contract / budget / frameMs, JSON output (module format only)
                                             #   a PASS also refreshes worlds/<name>/<name>.html (--no-export to skip)
                                             #   read `warnings`: material traps that render as "too dark" and
@@ -78,6 +85,9 @@ node harness/verify.mjs <name>              # console errors / contract / budget
                                             #     be clicked (a browser only fires click when down and up land
                                             #     on the same node) — that is a hard failure, and it is how a
                                             #     crafting panel became unusable with every other gate green
+                                            #   read `rows`: repeated parts whose neighbours intersect. A row's
+                                            #     pitch bounds it in ONE direction and most published dimensions
+                                            #     are the other one (docs/principles.md E16)
                                             #   read `chroma`: sat + hue spread. spread < 0.15 is a monochrome —
                                             #   `luma` cannot see that, and it passes every key (skills/world step 3)
                                             #   a world with a long cycle names the moments that must be judged,

@@ -87,10 +87,17 @@ function verifyOne(name) {
       try {
         resolve(JSON.parse(out));
       } catch {
+        // The LAST lines of a node crash are the least informative part of it — the first
+        // sweep reported four worlds as "verify produced no report: } / / Node.js v23.1.0",
+        // which is the closing brace of a stack trace and the runtime version. Prefer the
+        // first line that looks like a message.
+        const lines = (err || out).trim().split('\n').map((l) => l.trim()).filter(Boolean);
+        const msg = lines.find((l) => /(Error|error:|Timeout|ENOENT|not found|failed)/i.test(l))
+          || lines[0] || 'no output';
         resolve({
           world: name,
           pass: false,
-          problems: [`verify produced no report: ${(err || out).trim().split('\n').slice(-3).join(' / ') || 'no output'}`],
+          problems: [`verify produced no report: ${msg}`],
           warnings: [],
         });
       }

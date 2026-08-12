@@ -24,6 +24,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openWorld, step, drive as playTo, worldNameFromArg } from './lib.mjs';
+import { sceneAudit, frameCost, rowOverlaps } from './query.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -148,6 +149,7 @@ const MOMENTS = (record.verify?.at || []).map((m, i) => (typeof m === 'number'
   : { s: Number(m.s ?? m.at ?? 0), key: m.key, name: m.name || `t${m.s ?? m.at}s` }))
   .sort((a, b) => a.s - b.s);
 
+const driveWarnings = [];
 await page.evaluate(() => window.__motion());          // baseline
 const moments = [];
 if (MOMENTS.length) {
@@ -159,6 +161,28 @@ if (MOMENTS.length) {
   await step(page, 2);
   moments.push({ s: 6, name: 'opening', ...(await sample(2)) });
 }
+// The same argument as declared moments, on the other axis. A world with more than one
+// viewpoint has more than one value range — a macro of warm wood and a wide shot of a pale
+// board are not the same picture — and luma/chroma were only ever measured wherever the world
+// happened to open. `verify.views` names the ones that have to hold up, and reaches them
+// through whatever the world already publishes: `act({view})` for a playable one,
+// `setView()` for a studio one. No new contract method; if a world has neither, it says so.
+const VIEWS = (record.verify?.views || []).map((v) => (typeof v === 'string' ? { name: v } : v));
+const views = [];
+for (const v of VIEWS) {
+  const reached = await page.evaluate((n) => {
+    const w = window.__world;
+    if (typeof w.act === 'function') w.act({ view: n });
+    else if (typeof w.setView === 'function') w.setView(n);
+    else return false;
+    for (let i = 0; i < 45; i++) w.renderFrame(1 / 30);   // let a move between stations finish
+    return true;
+  }, v.name);
+  if (!reached) { driveWarnings.push(`verify.views names "${v.name}" but this world publishes `
+    + 'neither act() nor setView() — there is no way to ask it to look somewhere'); continue; }
+  views.push({ ...v, ...(await sample(0)) });
+}
+
 const motion = await page.evaluate(() => window.__motion());
 const { luma, chroma } = moments[0];
 
@@ -167,40 +191,6 @@ let timelineMoves = null;
 if (caps.timeline) {
   await page.evaluate(() => { window.__world.seekTo(0); window.__motion(); window.__world.seekTo(1); });
   timelineMoves = await page.evaluate(() => window.__motion());
-}
-
-// And a world that implements `act` claims to be PLAYABLE. That claim used to be a `typeof` and
-// nothing else, which is how `gorge` shipped a build where every command handed to `act()` was
-// overwritten by the keyboard read on the next frame: the whole playable contract implemented,
-// reported green, and completely inert.
-//
-// Three seconds through the world's own `worlds/<name>/pilot.js` is enough to catch that, and a
-// missing pilot is enough to catch "nobody has ever driven this". It is NOT enough to catch a
-// wrong control convention — an inverted yaw sign takes a corner to show up — so this warns you
-// to go and run `botplay`, which flies the whole course. Cheap check here, real one there.
-let drive = null;
-const driveWarnings = [];
-if (caps.interactive) {
-  const hasPilot = await fs.stat(path.join(ROOT, 'worlds', name, 'pilot.js')).then(() => true, () => false);
-  if (!hasPilot) {
-    driveWarnings.push(`implements act() but has no worlds/${name}/pilot.js — the playable `
-      + 'contract has never been exercised (harness/botplay.mjs)');
-  } else {
-    drive = await page.evaluate(async (n) => {
-      const pilot = (await import(`/worlds/${n}/pilot.js`)).default;
-      const w = window.__world;
-      const first = JSON.stringify(w.getState());
-      let acted = 0, moved = false;
-      for (let i = 0; i < 90; i++) {
-        const cmd = pilot(w.observe(), w.getState(), i / 30);
-        if (cmd) { w.act(cmd); acted++; }
-        w.renderFrame(1 / 30);
-        if (!moved && JSON.stringify(w.getState()) !== first) moved = true;
-      }
-      const st = w.getState();
-      return { acted, moved, terminal: !!(st.terminal ?? st.dead ?? st.won) };
-    }, name).catch((err) => ({ error: String(err) }));
-  }
 }
 
 // ── hands ────────────────────────────────────────────────────────────────────
@@ -223,8 +213,21 @@ if (caps.interactive) {
 //      paused passes against the broken build, which is exactly what my first attempt did.
 const HOLD = 4;                     // frames the world advances while the button is down
 const hands = { pressed: 0, swallowed: [], errorsBefore: errors.length };
-{
-  const box = await page.locator('canvas').first().boundingBox();
+// Driving real input is the one part of this run that talks to the page through Playwright's
+// actionability machinery instead of a plain `evaluate`, which makes it the one part that can
+// time out on a world that is merely SLOW: stepping runs in long synchronous bursts, and a
+// heavy world can hold the main thread past a locator's patience.
+//
+// It used to throw out of the whole script when that happened — an uncaught TimeoutError,
+// no JSON, no report, and every measurement already taken thrown away with it. The first
+// library-wide sweep hit exactly that on the four heaviest worlds (erdtree, gorge, swarm,
+// valentine) and reported them as broken; they were not, and the canvas it "could not find"
+// was in the DOM the whole time. That contradicts the rule this file already states for its
+// cheap tier: a world that will not cooperate has to be an answer in the SAME SHAPE as every
+// other answer, not a stack trace. So the hands check reports that it could not run and the
+// rest of the verify continues.
+try {
+  const box = await page.locator('canvas').first().boundingBox({ timeout: 15000 });
   if (box) {
     const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
     await page.mouse.move(cx, cy);
@@ -278,107 +281,41 @@ const hands = { pressed: 0, swallowed: [], errorsBefore: errors.length };
     if (!alive) hands.swallowed.push(c.tag);
   }
   hands.errors = errors.length - hands.errorsBefore;
-  delete hands.errorsBefore;
+} catch (e) {
+  // Not a pass: `pressed: 0` with a reason is a hole in the evidence, and it says so.
+  hands.unavailable = String(e.message || e).split('\n')[0];
+  hands.errors = errors.length - hands.errorsBefore;
+}
+delete hands.errorsBefore;
+
+// And a world that implements `act` claims to be PLAYABLE. That claim used to be a `typeof` and
+// nothing else, which is how `gorge` shipped a build where every command handed to `act()` was
+// overwritten by the keyboard read on the next frame: the whole playable contract implemented,
+// reported green, and completely inert.
+//
+// Three seconds through the world's own `worlds/<name>/pilot.js` is enough to catch that, and a
+// missing pilot is enough to catch "nobody has ever driven this". It is NOT enough to catch a
+// wrong control convention — an inverted yaw sign takes a corner to show up — so this warns you
+// to go and run `botplay`, which flies the whole course. Cheap check here, real one there.
+//
+// It runs AFTER the hands check, and deliberately: driving is the most expensive thing in this
+// script, hands is the most fragile, and the fragile one should not have to wait behind it.
+let drive = null;
+if (caps.interactive) {
+  const hasPilot = await fs.stat(path.join(ROOT, 'worlds', name, 'pilot.js')).then(() => true, () => false);
+  if (!hasPilot) {
+    driveWarnings.push(`implements act() but has no worlds/${name}/pilot.js — the playable `
+      + 'contract has never been exercised (harness/botplay.mjs)');
+  } else {
+    drive = await playTo(page, name, 3, { quiet: true }).catch((err) => ({ error: String(err) }));
+  }
 }
 
-// Budget is measured by WALKING THE SCENE, not by reading `renderer.info`.
-//
-// info.render is reset on every renderer.render() call, and a world that renders through an
-// EffectComposer calls it once per pass — so info holds only the LAST pass, a full-screen quad.
-// Measured on erdtree: 181 meshes and ~614k triangles reported as `{triangles: 1, calls: 1}`.
-// Four worlds in this repo render through a composer, two of them declare budgets, and all of
-// them passed this gate unconditionally. The gate documented (architecture D-budget) as the one
-// number that resisted drift was silently dead exactly where scenes get heavy enough to need it.
-//
-// Walking the graph decouples the gate from how a world chooses to render. It counts scene
-// CONTENT rather than what the frustum drew, so it is an upper bound — which is the right bias
-// for a budget: you are promising what you built, not what happened to be on screen.
-const info = await page.evaluate(() => {
-  const scene = window.__world.getScene();
-  const isWhite = (c) => !c || (c.r > 0.99 && c.g > 0.99 && c.b > 0.99);
-  let triangles = 0, drawCalls = 0;
-  const audit = [];
-  const say = (o, msg) => audit.push(`${o.name || o.type}: ${msg}`);
-
-  scene.traverse((o) => {
-    if (!o.visible || !(o.isMesh || o.isPoints || o.isLine)) return;
-    const g = o.geometry;
-    if (g) {
-      const verts = g.index ? g.index.count : (g.attributes.position?.count || 0);
-      triangles += Math.round((verts / 3) * (o.isInstancedMesh ? o.count : 1));
-    }
-    drawCalls += 1;
-
-    // Material traps: every one of these renders as "too dark" or "black", which reads
-    // like a lighting problem and sends you off tuning lights for hours. They are all
-    // statically detectable, so detect them.
-    for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
-      if (!m) continue;
-      if (m.vertexColors === true && !g?.attributes.color) {
-        say(o, 'material.vertexColors is true but the geometry has no `color` attribute — the '
-          + 'shader multiplies by an undefined attribute (= 0) and the mesh renders black. '
-          + "An InstancedMesh's instanceColor needs no flag at all.");
-      }
-      if (o.isInstancedMesh && o.instanceColor && !isWhite(m.color)) {
-        say(o, `material.color (#${m.color.getHexString()}) MULTIPLIES instanceColor — tinting `
-          + 'both crushes the result. Let the instances carry the colour and keep the material white.');
-      }
-      // DoubleSide alone is fine — a petal disc wants it. The bug is DoubleSide over
-      // AUTHORED normals (grass blades whose normals are tilted skyward rather than
-      // along the surface): back faces get those normals inverted and go black. Detect
-      // it by comparing the first face's geometric normal against its vertex normals —
-      // they only disagree when someone authored them by hand.
-      if (m.side === 2 /* DoubleSide */ && g?.attributes.normal && g.attributes.position.count >= 3) {
-        const P = g.attributes.position, N = g.attributes.normal;
-        const i0 = g.index ? g.index.getX(0) : 0;
-        const i1 = g.index ? g.index.getX(1) : 1;
-        const i2 = g.index ? g.index.getX(2) : 2;
-        const at = (A, i) => [A.getX(i), A.getY(i), A.getZ(i)];
-        const [ax, ay, az] = at(P, i0), [bx, by, bz] = at(P, i1), [cx, cy, cz] = at(P, i2);
-        const ux = bx - ax, uy = by - ay, uz = bz - az;
-        const vx = cx - ax, vy = cy - ay, vz = cz - az;
-        let fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
-        const fl = Math.hypot(fx, fy, fz);
-        if (fl > 1e-9) {
-          fx /= fl; fy /= fl; fz /= fl;
-          const [nx, ny, nz] = at(N, i0);
-          if (Math.abs(fx * nx + fy * ny + fz * nz) < 0.8) {
-            say(o, 'DoubleSide over authored normals: this geometry\'s vertex normals do not '
-              + 'match its surface (deliberately, e.g. grass blades tilted skyward), and '
-              + 'DoubleSide inverts them on back faces — so half of them point at the ground '
-              + 'and render black. Author the back faces into the geometry and use FrontSide.');
-          }
-        }
-      }
-      if (m.map && m.map.colorSpace !== 'srgb') {
-        say(o, 'material.map is a colour texture but its colorSpace is not SRGBColorSpace — '
-          + 'it will render desaturated and dark.');
-      }
-    }
-  });
-
-  return {
-    triangles, drawCalls, audit: [...new Set(audit)],
-    budget: window.__meta.budget || null,
-    key: window.__meta.key || 'natural',
-  };
-});
-
-// Frame cost. Headless chromium renders in software, so the ABSOLUTE number means nothing
-// about a real GPU — but it is measured identically for every world, so it compares them
-// honestly and catches a world that got 10x heavier. readPixels forces the GPU to finish;
-// without it this times how fast we can queue work, not how long the frame takes.
-const frameMs = await page.evaluate(() => {
-  const w = window.__world, gl = w.getRenderer().getContext(), px = new Uint8Array(4);
-  const tick = () => {
-    w.renderFrame(1 / 60);
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-  };
-  for (let i = 0; i < 5; i++) tick();                       // warm up shaders and caches
-  const t = [];
-  for (let i = 0; i < 25; i++) { const a = performance.now(); tick(); t.push(performance.now() - a); }
-  return Number(t.sort((a, b) => a - b)[12].toFixed(1));    // median
-});
+// Budget, frame cost and geometry all come from harness/query.mjs — one place that knows how
+// to walk a scene, build a world-space box and fire a ray, shared with harness/probe.mjs.
+const info = await sceneAudit(page);
+const rows = await rowOverlaps(page);
+const frameMs = await frameCost(page);
 await close();
 
 const problems = [...errors.map((e) => `console: ${e}`)];
@@ -386,6 +323,16 @@ if (info.budget?.tris && info.triangles > info.budget.tris)
   problems.push(`triangles ${info.triangles} > budget ${info.budget.tris}`);
 if (info.budget?.drawCalls && info.drawCalls > info.budget.drawCalls)
   problems.push(`drawCalls ${info.drawCalls} > budget ${info.budget.drawCalls}`);
+// Triangles and draw calls are what a world CONTAINS; frameMs is what it COSTS, and the two
+// come apart. One world sat at 18% of its triangle budget and 41% of its draw calls while
+// taking three times longer per frame than a world a tenth its size — half of it going to one
+// line handing `scene.environment` an image-based light every fragment mostly ignored. Neither
+// existing number could see that, and it is the number that decides whether the harness can
+// drive the world at all: at a second a frame, three seconds of pilot is a minute of blocked
+// main thread and the checks behind it start timing out.
+if (info.budget?.frameMs && frameMs > info.budget.frameMs)
+  problems.push(`frameMs ${frameMs} > budget ${info.budget.frameMs} (software renderer, `
+    + 'compared against other worlds measured the same way — not a claim about a real GPU)');
 if (timelineMoves !== null && timelineMoves < MOTION)
   problems.push(`timeline: seekTo(0) and seekTo(1) render the same frame (motion ${timelineMoves.toFixed(4)})`);
 
@@ -415,8 +362,11 @@ function keyProblems(key, l, where) {
 }
 for (const m of moments) {
   m.key = m.key || info.key;
-  m.problems = keyProblems(m.key, m.luma, MOMENTS.length ? m.name : null);
-  problems.push(...m.problems);
+  problems.push(...keyProblems(m.key, m.luma, MOMENTS.length ? m.name : null));
+}
+for (const v of views) {
+  v.key = v.key || info.key;
+  problems.push(...keyProblems(v.key, v.luma, `view ${v.name}`));
 }
 
 // A world that passes gets its single-file bundle refreshed, right here. Exporting used to be a
@@ -440,6 +390,23 @@ if (drive?.error) problems.push(`pilot.js threw: ${drive.error}`);
 else if (drive && drive.acted > 0 && !drive.moved && !drive.terminal)
   problems.push('act() was called and getState() never changed — the playable contract is inert');
 
+// Rows of instances that are inside each other. Evenly-spaced runs only — scattered instances
+// are SUPPOSED to overlap — and a warning rather than a gate, because a bounding box is a
+// conservative bound: a diagonal thin part can have a box wider than its slot without touching
+// anything. What it is worth is that nothing else in this repo looks at all. `skills/object/
+// review.md` has named interpenetration as a hole since the clipper's masts went through six
+// sails; `inspect` cannot see it (it reviews each part alone, and this is an assembly property)
+// and a 900x600 contact sheet cannot either.
+const rowWarnings = rows
+  .filter((r) => r.overlapMm > r.pitchMm * 0.25 && r.slender >= 0.12)
+  .map((r) => `"${r.name}": ${r.count} instances ${r.sizeMm}mm across on a ${r.pitchMm}mm pitch — `
+    + `neighbours overlap by ${r.overlapMm}mm. An evenly spaced row that intersects itself is `
+    + 'usually one dimension used for two different measurements (a hammer head is 12mm across '
+    + 'the notes and 18mm along the string; put the second number in the first place and sixty '
+    + 'of eighty-eight are inside their neighbour). Bounding boxes, so go and look before you '
+    + 'believe it — though the thin diagonal parts whose boxes lie about them are already '
+    + 'filtered out by `slender`, and the whole library produces one of these.');
+
 const { audit, ...facts } = info;
 console.log(JSON.stringify({
   world: name,
@@ -452,12 +419,18 @@ console.log(JSON.stringify({
   luma,
   chroma,
   ...(MOMENTS.length ? { moments: moments.map(({ s, name, key, luma, chroma }) => ({ s, name, key, luma, chroma })) } : {}),
+  ...(views.length ? { views } : {}),
+  ...(rows.length ? { rows } : {}),
   ...facts,
   pass: problems.length === 0,
   problems,
   // Heuristics, not gates: each one is a real trap this repo has hit, but a world is allowed
   // to do any of them on purpose. They warn, they never fail a build.
-  warnings: [...audit, ...driveWarnings],
+  warnings: [...audit, ...driveWarnings, ...rowWarnings,
+    ...(hands.unavailable
+      ? [`real input could not be driven at this world (${hands.unavailable}) — every control `
+        + 'it draws is UNTESTED in this run, which is a hole in the evidence, not a pass']
+      : [])],
   bundle,
 }, null, 2));
 process.exit(problems.length ? 1 : 0);

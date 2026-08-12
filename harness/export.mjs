@@ -202,8 +202,6 @@ function shell({ meta, bundle, wasmPrelude, stamp }) {
 <style>
   html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
   #stage { position: fixed; inset: 0; }
-  #hud { position: fixed; left: 14px; bottom: 12px; color: #cbd5e1; opacity: .72;
-         font: 12px/1.5 ui-monospace, monospace; pointer-events: none; white-space: pre; }
   #err { position: fixed; inset: auto 14px 44px 14px; color: #fca5a5;
          font: 12px ui-monospace, monospace; white-space: pre-wrap; }
   #boot { position: fixed; inset: 0; display: grid; place-items: center; color: #64748b;
@@ -213,7 +211,6 @@ function shell({ meta, bundle, wasmPrelude, stamp }) {
 <body>
 <div id="stage"></div>
 <div id="boot">loading ${esc(meta.title || meta.name)}…</div>
-<div id="hud"></div>
 <div id="err"></div>
 ${wasmPrelude}<script type="module">
 ${bundle}
@@ -223,7 +220,6 @@ try {
   const world = await window.__createWorld(stage, meta);
   window.__world = world;                 // so a console (or a harness) can poke at it
   document.getElementById('boot').remove();
-  document.getElementById('hud').textContent = meta.name + (meta.brief ? '\\n' + meta.brief : '');
   world.renderFrame(0);
   let last = performance.now();
   const loop = (now) => {

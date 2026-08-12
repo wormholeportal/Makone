@@ -440,6 +440,60 @@ after which it stays put.
 procedural generator, check whether its `rnd` is shared. If it is, change the values the
 loop draws, never the number of draws — or split the stream and expect one re-roll.
 
+### E16. A row of things is not a row if they are inside each other
+
+A repeated thing has ONE slot, and the slot is the pitch. Anything that stands in that row —
+a key, a hammer, a damper, a fence post, a window — is bounded by it in the direction the row
+runs, and by nothing at all in the other two. Almost every real object's published dimension is
+the OTHER one, because that is the dimension the thing is famous for: a bass piano hammer really
+is 19.5mm, and that is its depth along the string; across the notes it can never exceed the
+13.75mm it is allowed. Put the famous number in the bounded place and sixty of eighty-eight
+pieces end up inside their neighbours.
+
+The failure is silent and it does not look like a geometry bug. Sixty overlapping hammers
+render as one continuous white band, which reads as a MATERIAL problem — and you can spend an
+afternoon lighting it. No gate caught it: `inspect` reviews each part alone and this is an
+assembly property, `verify` was measuring console, contract, budget and luminance, and a
+900×600 contact sheet is far too small to see a 1.4mm gap close.
+
+Two things now catch it, and both are cheap:
+
+```js
+// in params.js, where the row's pitch is already a named number
+const inItsSlot = (what, w) => { if (w > PITCH - 0.0008) throw new Error(`${what} ...`); };
+```
+
+```bash
+node harness/probe.mjs <world> --rows      # every evenly spaced run that intersects itself
+```
+
+`verify` runs the same check on every world. It fires on evenly-spaced runs only — scattered
+instances are *supposed* to overlap — and it reports `slender`, measured on the geometry's own
+box, so a thin part leaning across the row is not mistaken for a fat one sitting in it.
+
+### E17. Anything that needs a real device is invisible to the harness, or traps it
+
+E13's sibling, one layer down. E13 says a world's own clock must be `dt`, because nothing that
+waits on the wall clock ever fires under `capture`. The same is true of every real *device*, and
+the failure mode is worse than "does not happen": it can take the harness down with it.
+
+Audio is the case that taught it. A headless Chromium has no audio device, and asks for one
+anyway: `new AudioContext()` takes **2.6 seconds** there against ~20ms on a real machine. That
+is long enough that the next Playwright locator gives up, so a world with sound reported that
+its controls could not be tested — a hole in the evidence, produced by a line that had nothing
+to do with controls.
+
+The rule is symmetric with E13's: **nothing a capture run cannot perceive should cost a capture
+run anything.** The world knows it is in one — `play.html` is loaded with `?capture=1`:
+
+```js
+if (new URLSearchParams(location.search).get('capture') === '1') return false;   // no device here
+```
+
+Sound itself is fine, and it is built the same way as everything else in this repo: synthesised
+from the world's own numbers, never sampled (docs/architecture.md D4). A recording would be an
+external asset *and* a different instrument from the one on screen.
+
 ---
 
 ## Game design axioms (already enforced via workflow)
@@ -547,6 +601,8 @@ patterns**, distilled from real mistakes.
 | A caption / toast / flash sits over every capture and the cover | E13 → expire on `dt`, and pair the fade with `visibility` |
 | A mirror reflects the sky but nothing standing on it; a light aims nowhere | E14 → the primitive reads the OBJECT's transform, don't bake it into the geometry |
 | One small edit re-rolls a whole procedural world | E15 → named `rng.stream(...)`, never one sequence |
+| A repeated row renders as one solid band, and no gate objects | E16 → the row's pitch bounds it in one direction only; `probe --rows` |
+| A world reports "controls could not be driven", or a device call stalls a run | E17 → nothing a capture cannot hear or see should cost it anything |
 | A window/doorway shows only its own reveal; an interior is invisible | E12 → `depth × tan(angle)` vs aperture; and a hole in a solid is a tunnel |
 | A world that was fine months ago now fails its own declared key | run `node harness/sweep.mjs` — nothing else re-measures the library |
 | New game feels like a "tech demo" not a game | Game design Step 0 fail — re-read fantasy-test.md |

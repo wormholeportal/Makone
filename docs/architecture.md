@@ -86,6 +86,14 @@ No external GLTF or texture libraries. Form comes from procedural geometry, CSG 
 shaders; characters come from `mannequin-js`. A world stays readable, diffable source —
 not a binary nobody can review.
 
+**Sound is under the same law.** No samples, no recordings: a note is synthesised, and it is
+synthesised from the world's own numbers wherever it can be. A recording would be an external
+asset *and* a different instrument from the one on screen — where a piano's timbre falls out of
+the geometry already in `params.js` (which partials a string can have follows from where the
+hammer strikes it), sampling would throw that away and paste someone else's piano over it. A
+world that makes noise must also still be silent under the harness: see docs/principles.md E17
+for why a device call is not free even when nobody can hear it.
+
 ### D5 — The feedback loop is a hard convention, not a suggestion
 
 ```
@@ -127,6 +135,7 @@ Machine-read (health report, authors never write these):
 | `animated` | **measured**: fraction of changed pixels after 6 s of `step` > 0.5% | honest health check |
 | `luma` | **measured**: median / crushed / peak-bright of the rendered frame | key gate |
 | `tris` / `drawCalls` | **measured**: the scene graph is walked and summed | budget gate |
+| `frameMs` | **measured**: median of 25 frames, software renderer | budget gate (opt-in) |
 | `frameMs` | **measured**: median of 25 frames, GPU-synced via `readPixels` | comparative cost |
 
 **`key` is the second declared-intent-plus-measurement pair**, and it exists because of a
@@ -138,6 +147,17 @@ that held in this repo held because it was measured.
 > The budget gate itself later proved that a measurement can also drift — into silence. It read
 > `renderer.info`, which is reset on every `renderer.render()` call, so a world rendering through
 > an `EffectComposer` reported only its last pass: a full-screen quad. `erdtree` — 181 meshes,
+>
+> `frameMs` is the third budget number and it measures something the other two cannot: what a
+> world COSTS, rather than what it contains. They come apart — one world sat at 18% of its
+> triangle budget and 41% of its draw calls while taking three times longer per frame than a
+> world a tenth its size, because half the frame was going to an image-based light every
+> fragment mostly ignored. Set it at **two or three times** what a quiet machine reports: the
+> number moves with the machine it is measured on, and its job is to catch a world that got ten
+> times heavier, not to police ten percent. It is also the number that decides whether the
+> harness can drive the world at all — at a second a frame, three seconds of pilot is a minute
+> of blocked main thread and the checks queued behind it start timing out.
+>
 > ~614k triangles — measured as `{triangles: 1, drawCalls: 1}` and passed a 900k budget without
 > comment. Four worlds were affected. The gate now walks the scene graph, which does not care how
 > a world chooses to render. **A number that can only ever pass is worse than no number**, because

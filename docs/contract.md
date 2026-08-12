@@ -97,9 +97,26 @@ Only authored intent lives here.
   "cover": "cover.png",          // optional
   "brief": "dusk falls; …",      // the north star your own review is judged against
   "key": "low",                  // natural (default) · low · high — verify measures the frame
-  "budget": { "tris": 120000, "drawCalls": 80 }   // optional; verify enforces it
+  "budget": { "tris": 120000, "drawCalls": 80, "frameMs": 260 },  // optional; verify enforces each
+  "verify": {                    // optional; both REPLACE the single default sample
+    "at":    [ { "s": 2, "key": "natural" }, { "s": 64, "key": "low", "name": "night" } ],
+    "views": [ "escapement", "keyboard" ]
+  }
 }
 ```
+
+`budget.frameMs` is the median cost of a frame in the software renderer. It is not a claim about
+a real GPU — it is measured identically for every world, so it compares them, and it catches one
+that got ten times heavier. Set it at two or three times what a quiet machine reports; the number
+moves with the machine, and policing ten percent would only produce flaky failures.
+
+`verify.at` names the MOMENTS that have to hold up and `verify.views` names the VIEWPOINTS,
+because one sample cannot be honest about a world that has more than one of either: a day/night
+game really is `natural` at noon and `low` at midnight, and an object with a macro station and a
+wide one is two different pictures. Moments are reached by playing the world there (through its
+`pilot.js` when it has one); views are reached through whatever the world already publishes —
+`act({view: name})` for a playable world, `setView(name)` for a studio one. No new contract
+method: if a world publishes neither, `verify` says so rather than guessing.
 
 `key` is the lighting key you are committing to, and it works exactly like `budget`: a declared
 intent that the harness then measures the world against. `verify` samples the rendered frame three

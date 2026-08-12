@@ -66,7 +66,14 @@ at 1920.
 
 ```bash
 node harness/capture.mjs <world> --hero        # one frame, 1920×1080, not in any sheet
+node harness/probe.mjs <world> --rows          # repeated parts that are inside each other
 ```
+
+`--rows` is half of that blind spot closed, and only half: it finds evenly spaced runs whose
+neighbours intersect — the case where one dimension was used for two different measurements —
+and it says nothing about a mast passing through a sail. Scattered instances are supposed to
+overlap, so it ignores them; `slender` tells you when a bounding box is lying about a thin part.
+`verify` runs it on every world and warns.
 
 **Look at one full-size frame before you claim anything.** A thumbnail can tell you which of two
 frames is better; it cannot tell you whether either one is finished.

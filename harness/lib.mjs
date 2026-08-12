@@ -16,8 +16,18 @@ export async function openWorld(worldName, { width = 1280, height = 720, part = 
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
-  page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
-  page.on('pageerror', (err) => errors.push(String(err)));
+  // Console noise that is a fact about headless chromium rather than about the world. This
+  // list is somewhere real bugs could hide, so it stays exact and it stays short: nothing goes
+  // in that a world could plausibly cause.
+  //
+  //   pointer lock — `requestPointerLock` can never succeed in a page no user ever focused. A
+  //   first-person world is right to ask for it and right to carry on without it (valentine:
+  //   "mouse-look if granted; the arrow keys still turn if not"). It only started reaching the
+  //   console when the hands check began working, because clicking the canvas is what asks.
+  const ENVIRONMENT = [/not valid for pointer lock/i];
+  const keep = (t) => !ENVIRONMENT.some((re) => re.test(t)) && errors.push(t);
+  page.on('console', (msg) => { if (msg.type() === 'error') keep(msg.text()); });
+  page.on('pageerror', (err) => keep(String(err)));
   const subject = part ? `part=${encodeURIComponent(part)}` : `world=${worldName}`;
   await page.goto(`http://localhost:${port}/play.html?${subject}&capture=1`);
   await page.waitForFunction('window.__ready === true', null, { timeout: 20000 })
@@ -76,9 +86,17 @@ export async function step(page, seconds, { shrink = false } = {}) {
  *  `act`, and this degrades to `step`, which is the right answer for a scene.
  *
  *  Time is cumulative across calls (`window.__driveT`), so a caller can walk a list of
- *  moments forward without replaying from zero. Work goes out in ~2 s slices: one long
- *  synchronous evaluate would blow Playwright's timeout on any run over about half a
- *  minute of simulated time. */
+ *  moments forward without replaying from zero. Work goes out in ~2 s slices with an rAF
+ *  yield between them, and that slicing is not about Playwright's evaluate timeout — it is
+ *  what keeps the PAGE answerable while the world is being driven. verify used to keep its
+ *  own unsliced copy of this loop (90 frames in one evaluate) and on a heavy world that is
+ *  a minute of blocked main thread, after which the next locator query has already given
+ *  up: the hands check, which exists to catch a button that cannot be pressed, was being
+ *  skipped on exactly the worlds most likely to have one. There is one driver now.
+ *
+ *  Returns what it did as well as where it got to, so a caller does not need its own loop
+ *  to find out: `acted` (commands the pilot issued), `moved` (getState ever changed) and
+ *  `terminal`. */
 export async function drive(page, name, toSeconds, { hz = 30, quiet = false, shrink = true } = {}) {
   const pilotPath = path.join(ROOT, 'worlds', name, 'pilot.js');
   const hasPilot = !!(await fsp.stat(pilotPath).catch(() => null));
@@ -101,21 +119,29 @@ export async function drive(page, name, toSeconds, { hz = 30, quiet = false, shr
       if (pilot && !window.__pilot) window.__pilot = (await import(`/worlds/${n}/pilot.js`)).default;
       const dt = 1 / rate;
       window.__driveT = window.__driveT || 0;
+      const st = window.__driveStats ||= { acted: 0, moved: false, first: null };
+      if (st.first === null && w.getState) st.first = JSON.stringify(w.getState());
       const frames = Math.round((target - window.__driveT) * rate);
       for (let i = 0; i < frames; i++) {
         if (pilot) {
           const cmd = window.__pilot(w.observe(), w.getState(), window.__driveT);
-          if (cmd) w.act(cmd);
+          if (cmd) { w.act(cmd); st.acted++; }
         }
         w.renderFrame(dt);
         window.__driveT += dt;
+        if (!st.moved && st.first !== null && JSON.stringify(w.getState()) !== st.first) st.moved = true;
       }
     }, { n: name, target: until, rate: hz, pilot: usePilot });
     await page.evaluate(() => new Promise(requestAnimationFrame));
     at = until;
   }
   await restore();
-  return { played: usePilot, at };
+  const stats = await page.evaluate(() => {
+    const s = window.__driveStats || { acted: 0, moved: false };
+    const st = window.__world.getState?.();
+    return { acted: s.acted, moved: s.moved, terminal: !!(st?.terminal ?? st?.dead ?? st?.won) };
+  });
+  return { played: usePilot, at, ...stats };
 }
 
 /** Resolve a CLI arg to a world directory name. Accepts "<world>" or "worlds/<world>".
