@@ -85,6 +85,16 @@ node harness/verify.mjs <name>              # console errors / contract / budget
                                             #   ever measured and the night never reaches the gate:
                                             #     "verify": { "at": [ { "s": 2,  "key": "natural", "name": "day" },
                                             #                         { "s": 64, "key": "low", "name": "night" } ] }
+node harness/sweep.mjs                      # run verify across the WHOLE library and report
+                                            #   what has rotted. Nothing else re-measures the
+                                            #   worlds: export.mjs --check only compares a
+                                            #   bundle's hash to its sources, so a world can sit
+                                            #   on main failing its own declared key for months
+                                            #   — rooftop did (docs/principles.md E14). A sweep
+                                            #   is a MEASUREMENT: every child runs --no-export,
+                                            #   so it cannot quietly rewrite 66 bundles.
+                                            #   --quick for the cheap tier, --changed for just
+                                            #   what git says you touched, --jobs N for width
 node harness/botplay.mjs <name>             # playable worlds only: fly the whole thing through worlds/<name>/pilot.js
                                             #   the pilot lives OUTSIDE the world and uses only observe/getState/act.
                                             #   An autopilot inside main.js proves nothing (docs/principles.md E11)

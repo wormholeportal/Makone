@@ -46,6 +46,14 @@ Real bugs caused by skipping this check:
 
 The 5-second `grep` would have saved 20-minute debug each time.
 
+**But the grep proves the call RUNS, not that it is RIGHT — and this repo's own precedent
+is not a source of truth.** `seatrain` needed a planar mirror, grepped the one world that
+already had one, copied its `Reflector` setup exactly, and inherited a bug that had been
+sitting on main for months (E14). The remedy for a bug that the search itself propagates
+cannot be more searching: when the precedent is the only evidence, spend the extra minute
+on the primitive's own source, and check the one property that would be wrong if the
+precedent were.
+
 ### E2. Render at least once before the animation loop starts
 
 ```js
@@ -300,6 +308,21 @@ The fix is not a bigger map (a 16k map for one island is absurd) — it is a
 second texture tiled in *world* space, whose density does not depend on how
 much ground the first one had to cover.
 
+**A third division, and it is the one that decides whether you can SEE INTO anything.** An
+opening seen off-axis is closed by its own depth: the view slides sideways across the
+reveal by `depth × tan(angle from the surface normal)`, and when that reaches the aperture
+width the hole shows you nothing but its own wall. `seatrain` is viewed 77° off the side of
+its carriages, where `tan` is 4.4 — so a 1.0 m window survives a 70 mm skin (0.31 m of
+slide) and is *totally* occluded by a 2.7 m one. Which is why cutting window holes in a
+solid extruded body changed nothing: **a hole through a solid is a tunnel, not a window.**
+
+The same division run at `angle = 0` is the reason the sealed version failed at all: the
+benches, the ceiling strip and fifty passengers were geometrically inside solid material.
+**A form authored inside a solid does not exist either**, and it fails the way E10 fails —
+quietly, with a lit-looking result, because an additive glow quad in front of the paint was
+doing the job everyone credited to the interior. It only surfaced when the glow was turned
+*down*. If you are lighting a room, build the room: a skin, a roof, a floor and end walls.
+
 ### E12b. An image is only good for the place it was composed for
 
 The divisions above are about resolution. This one is about **composition**, and
@@ -352,6 +375,70 @@ will be caught mid-transition forever.
 
 Same family, same fix: `performance.now()` / `Date.now()` deltas anywhere in a
 world are a bug. `renderFrame(dt)` is the only time that exists.
+
+### E14. A primitive that reads the OBJECT's transform cannot be fed a baked geometry
+
+`geometry.rotateX(-Math.PI/2)` and `mesh.rotation.x = -Math.PI/2` put the same triangles in
+the same place, and for a plain `Mesh` they are interchangeable. For anything that computes
+a **frame** — a plane, an axis, a direction — from `matrixWorld`, they are not, because a
+baked rotation leaves `matrixWorld` an identity and the primitive solves for the wrong one:
+
+```js
+// three/addons/objects/Reflector.js
+normal.set( 0, 0, 1 );
+normal.applyMatrix4( rotationMatrix );      // rotationMatrix comes from the OBJECT
+```
+
+```js
+// ❌ mirror plane is VERTICAL under a floor lying flat
+new Reflector(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), opts)
+// ✅
+const m = new Reflector(new THREE.PlaneGeometry(w, d), opts); m.rotation.x = -Math.PI / 2;
+```
+
+**What makes this one dangerous is that it renders something plausible.** A mirror at the
+wrong angle still returns the sky and the far background — a sky looks much the same from
+any mirror — so the floor still reads as wet and every gate stays green. `rooftop` shipped
+this, and it cost the world the one thing its brief was about: the neon arrived as
+horizontal streaks lying across the deck, and nothing standing ON the floor reflected at
+all. It was also failing its own `low`-key gate on main, because a working mirror was
+supposed to be its highlight.
+
+The check is one look, not an argument: **does something standing on the surface have a
+reflection?** If only the sky comes back, the plane is wrong.
+
+Same shape, same fix, elsewhere: `DirectionalLight.target`, `Plane`/`Box3` built from an
+object, any helper, and physics colliders — `Box3.setFromObject` returns a WORLD box, so a
+collider parented to a body that already carries the mesh's rotation gets it applied twice.
+
+### E15. One seeded stream for a whole world welds every generator to every other one
+
+Nineteen worlds in here inline the same LCG and draw every decision from it in one long
+sequence. That buys determinism, which is the point — a capture is a regression test. It
+also makes **position in the sequence a global variable that every generator writes to.**
+
+Editing `rooftop`'s puddle loop from 30 iterations to 12 consumed 54 fewer numbers, and
+everything drawn afterwards shifted along: different strokes on every neon sign, different
+laundry on the line, a different roof. The diff was one integer. The whole picture was a
+stranger, and the review frame it produced looked like a regression in six places at once.
+
+The fix is the fix for any global — don't have one. `runtime/rng.js` derives each stream's
+seed from (master seed, name):
+
+```js
+const rng = seedRng(20010720);
+const poles = rng.stream('poles'), saloon = rng.stream('saloon');
+```
+
+so changing how many numbers `saloon` draws cannot move `poles`, a new stream added later
+disturbs none of the existing ones, and the streams are order-independent. The root
+callable is bit-exact with the inlined LCG, so adopting it costs an existing world nothing
+until you actually split a generator out — and that one move re-rolls that generator once,
+after which it stays put.
+
+**Corollary for editing a world you did not write:** before changing a loop bound in a
+procedural generator, check whether its `rnd` is shared. If it is, change the values the
+loop draws, never the number of draws — or split the stream and expect one re-roll.
 
 ---
 
@@ -458,4 +545,8 @@ patterns**, distilled from real mistakes.
 | A painted texture turns to soup when the camera gets close | E12 → texels per metre ÷ pixels per metre |
 | An image is technically fine and reads as the wrong object | E12b → it was composed for another place; draw it twice |
 | A caption / toast / flash sits over every capture and the cover | E13 → expire on `dt`, and pair the fade with `visibility` |
+| A mirror reflects the sky but nothing standing on it; a light aims nowhere | E14 → the primitive reads the OBJECT's transform, don't bake it into the geometry |
+| One small edit re-rolls a whole procedural world | E15 → named `rng.stream(...)`, never one sequence |
+| A window/doorway shows only its own reveal; an interior is invisible | E12 → `depth × tan(angle)` vs aperture; and a hole in a solid is a tunnel |
+| A world that was fine months ago now fails its own declared key | run `node harness/sweep.mjs` — nothing else re-measures the library |
 | New game feels like a "tech demo" not a game | Game design Step 0 fail — re-read fantasy-test.md |

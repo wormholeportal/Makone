@@ -18,6 +18,7 @@ Pull one page when you hit that problem. Don't read the folder.
 | `actors.md` | Putting people in a world — `runtime/actors.js`, routines, poses, navigation |
 | `animation.md` | Motion that reads as alive: the 12 principles, applied to code |
 | `silhouette.md` | Shapes you can recognise as black cut-outs |
+| `framing.md` | **How big will it land, and what angle does it need?** Lens ↔ fov, the `sin(α)` that decides whether a long subject reads, horizon placement |
 | `hairlines.md` | Spokes, wires, rigging — geometry thinner than a pixel, and thin surfaces |
 | `contrast-hierarchy.md` | Making the eye land on the right thing first |
 | `color-grammar.md` | Colour that means something instead of decorating |

@@ -7,8 +7,6 @@
 <style>
   html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
   #stage { position: fixed; inset: 0; }
-  #hud { position: fixed; left: 12px; bottom: 10px; color: #cbd5e1; opacity: 0.75;
-         font: 12px/1.5 ui-monospace, monospace; pointer-events: none; white-space: pre; }
   #err { position: fixed; inset: auto 12px 40px 12px; color: #fca5a5;
          font: 12px ui-monospace, monospace; white-space: pre-wrap; }
 </style>
@@ -27,7 +25,6 @@
 </head>
 <body>
 <div id="stage"></div>
-<div id="hud"></div>
 <div id="err"></div>
 <script type="module">
 import { loadWorld } from '/runtime/world.js';
@@ -46,8 +43,6 @@ try {
   window.__world = world;
   window.__meta = meta;
   document.title = `${meta.name} — Makone`;
-  document.getElementById('hud').textContent =
-    meta.name + (meta.brief ? `\n${meta.brief}` : '');
 
   // First paint before any loop (docs/principles.md E2): if this throws we see it now.
   world.renderFrame(0);
