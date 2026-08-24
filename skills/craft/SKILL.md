@@ -28,6 +28,7 @@ Pull one page when you hit that problem. Don't read the folder.
 | `shadow-strategy.md` | Real shadows vs fakes — when each is right |
 | `render-recipes.md` | Tone mapping / bloom / fog recipes by mood (see docs/principles.md E5) |
 | `particle-psychology.md` | What particles make a player feel |
+| `sound.md` | **The world makes a noise?** Synthesised from the object's own numbers, never sampled (D4) — plus the two clocks, and staying silent under the harness |
 | `affordance-design.md` | Making things look like what they do |
 | `ui-hierarchy.md` | What goes on screen, and where |
 | `polish-checklist.md` | The last-mile pass before you call it done |

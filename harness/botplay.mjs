@@ -27,6 +27,14 @@
 //   export const seconds = 240                          // optional: how long a full run needs
 //   export const succeeds = (s) => s.won === true       // optional: what WINNING means here
 //
+// A world that cannot be won still has one: an instrument, a panel or a machine is "won" when
+// it came back to a consistent state — operated a real number of times, and nothing left
+// hanging when the run ended (docs/contract.md, "Playable does not mean game"). That is the
+// failure a screenshot cannot show, because a stuck control looks exactly like a control at
+// rest in every frame after the one where it stuck.
+//
+//   export const succeeds = (s) => s.acted >= 20 && s.atRest && !s.holding.length
+//
 // Exit 0 only when the pilot WINS. "Reached a terminal state" is not the bar — losing is terminal
 // too, and the first version of this script happily passed a run where the aircraft never steered,
 // missed twenty-two gates and ran out of clock. Only the world knows what a win is, so `succeeds`

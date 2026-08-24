@@ -65,6 +65,10 @@ const LUMA = {
 
 const name = worldNameFromArg(process.argv[2]);
 const quick = process.argv.includes('--quick');
+// `--shared` means another render is running beside this one, so frameMs is reported but not
+// enforced. sweep passes it whenever it runs more than one job at a time.
+const shared = process.argv.includes('--shared');
+const frameWarnings = [];
 const record = JSON.parse(await fs.readFile(path.join(ROOT, 'worlds', name, 'world.json'), 'utf8'));
 const { bundleStatus } = await import('./export.mjs');
 // The cheap tier's whole job is "does it still come up", so a world that does NOT come up
@@ -330,9 +334,19 @@ if (info.budget?.drawCalls && info.drawCalls > info.budget.drawCalls)
 // existing number could see that, and it is the number that decides whether the harness can
 // drive the world at all: at a second a frame, three seconds of pilot is a minute of blocked
 // main thread and the checks behind it start timing out.
-if (info.budget?.frameMs && frameMs > info.budget.frameMs)
-  problems.push(`frameMs ${frameMs} > budget ${info.budget.frameMs} (software renderer, `
-    + 'compared against other worlds measured the same way — not a claim about a real GPU)');
+// ...and it is only a GATE when this process has the machine to itself. Measured against three
+// other verifies running beside it, the same world and the same code produced 722-1165ms against
+// 279ms alone — and no statistic escapes that, because everything here is CPU-bound software
+// rasterisation and there is no uncontended sample left to find (min swings 2.8x, median 3.9x).
+// So `sweep` tells verify it is sharing, and the number is reported without being enforced. The
+// place the gate is worth having is the inner loop, where one world is measured on its own.
+if (info.budget?.frameMs && frameMs > info.budget.frameMs) {
+  const line = `frameMs ${frameMs} > budget ${info.budget.frameMs} (software renderer, compared `
+    + 'against other worlds measured the same way — not a claim about a real GPU)';
+  if (shared) frameWarnings.push(`${line} — not enforced: this run is sharing the machine, `
+    + 'which moves this number by 3-4x. Re-measure with a solo `node harness/verify.mjs`.');
+  else problems.push(line);
+}
 if (timelineMoves !== null && timelineMoves < MOTION)
   problems.push(`timeline: seekTo(0) and seekTo(1) render the same frame (motion ${timelineMoves.toFixed(4)})`);
 
@@ -426,7 +440,7 @@ console.log(JSON.stringify({
   problems,
   // Heuristics, not gates: each one is a real trap this repo has hit, but a world is allowed
   // to do any of them on purpose. They warn, they never fail a build.
-  warnings: [...audit, ...driveWarnings, ...rowWarnings,
+  warnings: [...audit, ...driveWarnings, ...rowWarnings, ...frameWarnings,
     ...(hands.unavailable
       ? [`real input could not be driven at this world (${hands.unavailable}) — every control `
         + 'it draws is UNTESTED in this run, which is a hole in the evidence, not a pass']

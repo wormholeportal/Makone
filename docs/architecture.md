@@ -152,9 +152,13 @@ that held in this repo held because it was measured.
 > world COSTS, rather than what it contains. They come apart — one world sat at 18% of its
 > triangle budget and 41% of its draw calls while taking three times longer per frame than a
 > world a tenth its size, because half the frame was going to an image-based light every
-> fragment mostly ignored. Set it at **two or three times** what a quiet machine reports: the
-> number moves with the machine it is measured on, and its job is to catch a world that got ten
-> times heavier, not to police ten percent. It is also the number that decides whether the
+> fragment mostly ignored. Set it at **two or three times** what a quiet machine reports, and
+> measure it on a quiet machine: three verifies running beside it took one world from 279ms to
+> 1165ms, and no choice of statistic escapes that — it is all CPU-bound software rasterisation,
+> so there is no uncontended sample left to find. `sweep` therefore passes `--shared` and the
+> number is reported without being enforced there; the gate is for the inner loop, where one
+> world is measured on its own. Its job is to catch a world that got ten times heavier, not to
+> police ten percent. It is also the number that decides whether the
 > harness can drive the world at all — at a second a frame, three seconds of pilot is a minute
 > of blocked main thread and the checks queued behind it start timing out.
 >

@@ -33,7 +33,7 @@ that object. Cap it at five. A gramophone is a brass flare, a wooden box, a spin
 arm reaching over it; the moulding profile is not on that list.
 
 Split by **how it is made and how it moves**, never by what your eye groups together.
-See `parts.md`.
+See `parts.md` for the contract, `assembly.md` for what breaks once they are together.
 
 Put the reference in `worlds/<name>/refs/` in the same sitting (git-ignored — a reference can
 never become an asset). Name the identity-defining features **off the photograph**, not off your
@@ -65,10 +65,21 @@ node harness/inspect.mjs <world> --part horn
 Four viewpoints plus the numbers a screenshot cannot tell you. Read the sheet before writing the
 next part — see `review.md`. Do not batch five parts and then look.
 
-### 4. Assemble, then look at the joints
+### 4. Assemble, and check what only exists once it is assembled
 
-Joints are where procedural objects fall apart: two pieces that each look right meet in a crease
-and read as glued-together primitives. Check every seam from at least two angles.
+Three classes of defect belong to the assembly and to no part, so nothing upstream has looked
+at any of them: **two parts in the same place**, **joints that read as glue**, and — for
+anything with an inside — **whether the thing can be seen at all**. See `assembly.md`.
+
+This is where the time actually goes on an object with an interior, and it is the step the
+loop is most tempted to rush, because by then every part sheet is clean. Stand the parts up in
+their real positions as soon as they exist rather than at the end: these checks cost seconds
+now and a rebuild later.
+
+```bash
+node harness/probe.mjs <world> --rows                     # repeated parts inside each other
+node harness/probe.mjs <world> --scout x,y,z --dist 0.3   # where can this point be seen from?
+```
 
 ### 5. Light and finish
 

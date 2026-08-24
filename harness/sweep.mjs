@@ -77,7 +77,11 @@ const JOBS = Math.max(1, Number(flag('--jobs', Math.min(4, Math.max(1, os.cpus()
  *  the same shape as everything else rather than thrown. */
 function verifyOne(name) {
   return new Promise((resolve) => {
-    const a = [path.join(ROOT, 'harness/verify.mjs'), name, '--no-export'];
+    // Running several renders at once moves frameMs by 3-4x, so tell verify it is sharing the
+    // machine: the number is still reported, it just stops being a gate. A sweep exists to find
+    // worlds that ROTTED, and a budget that fails because the sweep itself is busy is noise.
+    const a = [path.join(ROOT, 'harness/verify.mjs'), name, '--no-export',
+      ...(JOBS > 1 ? ['--shared'] : [])];
     if (quick) a.push('--quick');
     const p = spawn('node', a, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';

@@ -62,12 +62,38 @@ timeline.
 
 | Method | Contract |
 |---|---|
-| `getState()` | serializable state, including win/lose/terminal |
+| `getState()` | serializable state, including whatever terminal state this world has |
 | `act(input)` | inject one input |
 | `observe()` | a compact view for a bot |
 
 Wire your keyboard handler to call `act()` too, so a human and a bot travel the same code
 path. Anything else and you are testing a path nobody plays.
+
+### Playable does not mean game
+
+Anything a person can operate implements this family: an instrument, a control panel, a
+machine with a lever, a toy, a simulation. The moment a world has controls, the controls have
+to be drivable from outside — otherwise nothing in this repo can photograph them working, and
+nothing can check they are not inert (docs/principles.md E11).
+
+That runs into one assumption baked into `botplay`, which exits 0 only when the pilot **wins**.
+Most of these worlds cannot be won. The honest analogue, and the one to write down in
+`pilot.js`, is **it came back to a consistent state**:
+
+```js
+export const succeeds = (s) => s.acted >= 20 && s.atRest === true && s.holding.length === 0;
+```
+
+— it was operated a real number of times, and when the run ended nothing was left hanging: no
+control still held down, no moving part stopped half way through its travel, nothing still
+owed. That is not a weaker bar than winning. It is the bar that catches the one failure a
+screenshot can never show you, because a stuck control looks exactly like a control at rest in
+every frame after the one where it stuck.
+
+So `getState()` on a non-game should publish the two or three facts that make "consistent"
+checkable — how many times it has been operated, and whether everything is home — rather than
+a `won` it will never set. `terminal: false` is a complete and honest answer for a world that
+has no end.
 
 ## Capabilities are probed, never declared
 
@@ -100,7 +126,7 @@ Only authored intent lives here.
   "budget": { "tris": 120000, "drawCalls": 80, "frameMs": 260 },  // optional; verify enforces each
   "verify": {                    // optional; both REPLACE the single default sample
     "at":    [ { "s": 2, "key": "natural" }, { "s": 64, "key": "low", "name": "night" } ],
-    "views": [ "escapement", "keyboard" ]
+    "views": [ "<a viewpoint this world publishes>", "..." ]
   }
 }
 ```
