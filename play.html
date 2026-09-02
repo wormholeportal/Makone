@@ -157,6 +157,20 @@ try {
     world.renderFrame(0);
   };
 
+  // A NAMED viewpoint, for worlds that declare `capture.views` in their world.json. __orbit can
+  // only swing around whatever target the world already framed; a view with intent ("into the
+  // pool", "along the waterline") usually needs its own eye AND its own target, which is the
+  // whole difference between four angles and four shots somebody chose.
+  window.__view = ({ eye, at, fov } = {}) => {
+    const cam = world.getCamera();
+    if (fov) { cam.fov = fov; cam.updateProjectionMatrix(); }
+    if (eye) cam.position.set(eye[0], eye[1], eye[2]);
+    const t = at ?? world.getOrbitControls?.()?.target ?? { x: 0, y: 0, z: 0 };
+    const [tx, ty, tz] = Array.isArray(t) ? t : [t.x, t.y, t.z];
+    cam.lookAt(tx, ty, tz);
+    world.renderFrame(0);
+  };
+
   if (!captureMode) {
     let last = performance.now();
     const loop = (now) => {

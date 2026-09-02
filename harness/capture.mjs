@@ -23,6 +23,29 @@
 //                                                     #   is how a regression survives a review.
 //   node harness/capture.mjs <name> --sheet           # same sheet, no reference
 //   node harness/capture.mjs <name> --hero            # ONE frame at 1920×1080, not in any sheet
+//   node harness/capture.mjs <name> --against         # shoot the same frames again and put them
+//                                                     #   beside last round's, with a number on each
+//
+// NAMED VIEWPOINTS. A world can declare the frames it wants judged by, and then the plain
+// command shoots those every time:
+//
+//   "capture": { "views": {
+//       "into-the-pool": { "eye": [1.7, 2.1, 2.2], "at": [0, 0, -0.2] },
+//       "close-anemone": { "eye": [1.0, 0.9, 1.3], "at": [0.4, 0.3, 0.7], "fov": 38 },
+//       "overhead":      { "az": 0, "el": 78 } } }
+//
+// `eye`/`at` place the camera outright; `az`/`el` swing the world's own framing, so that view
+// stays right when the author re-frames. An orbit tells you what a world looks like from four
+// angles; four viewpoints somebody CHOSE are the only thing one round can be compared to the
+// next by — and a close-up on the one thing you are actually working on is worth more than
+// three quarters of a circle.
+//
+// --against exists because shots are overwritten every run, so every round gets judged against
+// MEMORY of the last one, and that is exactly where a regression hides. One world lost a
+// starfish under its own floor for two rounds: the frame was different every time, plausible
+// every time, and nothing was holding it up against the frame that still had the starfish in
+// it. Rendering is deterministic here — an unchanged world re-shot measures 0.0% — so any
+// number above zero is a real change and the two frames sit side by side for you to judge it.
 //
 // --play exists because `--after N` simulates a world with nobody at the controls, and for a
 // GAME that is not a picture of the game — it is a picture of its first moment. Two of the
@@ -45,6 +68,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openWorld, step, drive, worldNameFromArg } from './lib.mjs';
 import { composeSheet } from './sheet.mjs';
+import { stashPrevious, diffPairs, report } from './compare.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -82,6 +106,7 @@ if (ref && !(await fs.stat(ref).catch(() => null))) {
   if (await fs.stat(inWorld).catch(() => null)) ref = inWorld;
 }
 const wantSheet = !!ref || args.includes('--sheet');
+const against = args.includes('--against');
 
 if (ref && !(await fs.stat(ref).catch(() => null))) {
   console.error(`--ref: no such file "${ref}" — a reference photo (worlds/${name}/refs/...), `
@@ -117,40 +142,67 @@ async function shoot(tag) {
   saved.push({ label: tag, file });
 }
 
+// Named viewpoints are a property of the WORLD, the same way `capture.arc` is, so a world that
+// declares them gets them from the plain command and every round shoots the same frames. Four
+// angles round a circle tell you what a world looks like; four viewpoints somebody CHOSE are
+// the only thing you can compare one round against the next.
+//     "capture": { "views": { "into-the-pool": { "eye": [1.7,2.1,2.2], "at": [0,0,-0.2] },
+//                             "waterline":     { "az": 130, "el": 12 } } }
+// `eye`/`at` place the camera outright; `az`/`el` swing the world's own framing, so a view stays
+// correct when the author re-frames the world.
+const views = record.capture?.views;
+const usingViews = views && !hero && !playing && !ats && !shotsFlag;
+const applyView = (v) => ((v.eye || v.at)
+  ? page.evaluate((vv) => window.__view(vv), v)
+  : page.evaluate((vv) => window.__orbit(vv.az ?? 0, vv.el ?? null), v));
+
+// What to shoot, as a list built BEFORE the first frame — --against has to know the labels in
+// order to move last round's frames out of the way first.
+let setup = async () => {};
+const plan = [];
 if (hero) {
-  // The world's own camera, held, at full size. No orbit and no timeline sampling: a hero frame
-  // is the shot the author framed, rendered big enough to be judged. An --arc or --at is a
-  // different question and gets a different run.
-  if (playing) await drive(page, name, playAt[0]);
-  else if (after > 0) await step(page, after, { shrink: true });
+  setup = async () => {
+    if (playing) await drive(page, name, playAt[0]);
+    else if (after > 0) await step(page, after, { shrink: true });
+  };
   const az = opt('--arc', null)?.split(',').map(Number)?.[0];
-  if (az !== undefined) await page.evaluate((a) => window.__orbit(a), az);
-  await shoot('hero');
+  plan.push({ label: 'hero', apply: az === undefined ? null : () => page.evaluate((a) => window.__orbit(a), az) });
 } else if (playing) {
   // one continuous run, shot as it passes each moment — not one run per frame
-  for (const t of playAt) {
-    await drive(page, name, t);
-    await shoot(`play-${t}`);
-  }
+  for (const t of playAt) plan.push({ label: `play-${t}`, apply: () => drive(page, name, t) });
 } else if (ats) {
   for (const t of ats) {
-    await page.evaluate((tt) => { window.__world.seekTo(tt); window.__world.renderFrame(0); }, t);
-    await shoot(`t${t}`);
+    plan.push({ label: `t${t}`, apply: () => page.evaluate((tt) => {
+      window.__world.seekTo(tt); window.__world.renderFrame(0);
+    }, t) });
   }
 } else {
-  if (after > 0) await step(page, after, { shrink: true });
-  if (shots <= 1) {
-    await shoot('shot-0');
+  setup = async () => { if (after > 0) await step(page, after, { shrink: true }); };
+  if (usingViews) {
+    for (const [label, v] of Object.entries(views)) plan.push({ label, apply: () => applyView(v) });
+  } else if (shots <= 1) {
+    plan.push({ label: 'shot-0', apply: null });
   } else {
     const arc = opt('--arc', null)?.split(',').map(Number) ?? record.capture?.arc;
     const [a0, a1] = arc ?? [0, 360 - 360 / shots];          // no arc anywhere = the full circle
     for (let i = 0; i < shots; i++) {
       const az = a0 + ((a1 - a0) / Math.max(1, shots - 1)) * i;
-      await page.evaluate((a) => window.__orbit(a), az);
-      await shoot(`az${Math.round(az)}`);
+      plan.push({ label: `az${Math.round(az)}`, apply: () => page.evaluate((a) => window.__orbit(a), az) });
     }
   }
 }
+
+const stashed = against ? await stashPrevious(outDir, plan.map((p) => p.label)) : [];
+
+await setup();
+for (const { label, apply } of plan) {
+  if (apply) await apply();
+  await shoot(label);
+}
+
+// Measured before close(), in the page that is already open: the shots are served from the same
+// origin, so the comparison costs no second browser.
+const diffs = stashed.length ? await diffPairs(page, outDir, stashed) : [];
 
 const info = await page.evaluate(() => {
   const r = window.__world.getRenderer().info.render;
@@ -158,6 +210,26 @@ const info = await page.evaluate(() => {
 });
 await close();
 for (const f of saved) console.log(f.file);
+
+if (against) {
+  if (!diffs.length) {
+    console.log('\n--against: nothing to compare — no previous frames under these labels.'
+      + (usingViews ? '' : ' Declare `capture.views` in world.json so the labels are stable.'));
+  } else {
+    console.log('\nvs previous:\n' + report(diffs));
+    const cells = diffs.flatMap((d) => [
+      { label: `${d.label}  ·  BEFORE`, file: path.join(outDir, 'prev', `${d.label}.png`) },
+      { label: `${d.label}  ·  AFTER`, file: path.join(outDir, `${d.label}.png`) },
+    ]);
+    console.log(await composeSheet({
+      outDir, cellWidth: 760, aspect: width / height, file: 'against.png',
+      title: `${name}  —  this round against the last`,
+      cells,
+      blocks: [{ table: diffs.map((d) => [d.label,
+        d.error ? d.error : `${(d.moved * 100).toFixed(1)}% of pixels moved`]) }],
+    }));
+  }
+}
 
 if (wantSheet) {
   const cells = ref ? [{ label: 'REFERENCE', file: ref }, ...saved] : saved;

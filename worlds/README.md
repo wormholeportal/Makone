@@ -45,6 +45,42 @@ the alley's back wall in an unlit night scene) and cafe and kitchen put a wall o
 across half their frames. The three arcs in this repo were picked by measuring the information
 density of each azimuth, not by taste, and then confirmed on the sheet.
 
+### Named viewpoints
+
+An arc says where NOT to stand. `views` says where to stand, and gives each place a name:
+
+```json
+"capture": { "views": {
+  "into-the-pool": { "eye": [1.66, 2.06, 2.18], "at": [0, -0.04, -0.16] },
+  "close-anemone": { "eye": [1.03, 0.85, 1.33], "at": [0.36, 0.32, 0.66], "fov": 38 },
+  "overhead":      { "az": 0, "el": 78 }
+} }
+```
+
+`eye`/`at` place the camera outright; `az`/`el` swing the world's own framing, so a view written
+that way stays correct when the author re-frames the world. A world that declares them gets them
+from the plain `capture.mjs <name>` — an explicit `--shots N` still falls back to the orbit.
+
+Two reasons to bother. An orbit tells you what a world looks like from four angles, all of them
+the same distance away and all of them chosen by arithmetic; **a close-up on the one thing you
+are working on** is worth more than three quarters of a circle. And named frames are stable
+across rounds, which is what makes `--against` mean anything:
+
+```bash
+node harness/capture.mjs <name> --against    # the same frames, beside last round's
+```
+
+Shots are overwritten every run, so without this each round is judged against your MEMORY of the
+last one. Rendering here is deterministic — re-shooting an unchanged world measures 0.0% — so any
+number above zero is a real change, and the pairs sit side by side in `against.png` for you to
+say whether it was an improvement. It does not grade them: `8.5% of pixels moved` is a fact, and
+"better" is your call. `prev/` and `against.png` are scratch, and git-ignored.
+
+Use `probe.mjs --scout` to pick the eye positions rather than guessing them. A viewpoint that
+looks reasonable in your head is often inside a wall: tidepool's first `waterline` view was shot
+straight into the back of a boulder, and the rim of its own pool turned out to sit 0.56 m above
+the waterline it was supposed to frame — so no low angle could ever have seen it.
+
 ## world.json
 
 ```json

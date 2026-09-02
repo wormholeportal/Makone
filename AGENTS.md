@@ -35,6 +35,8 @@ Everything in this repo — code, comments, docs — is written in English. Talk
    form. Going dark is allowed; drifting there is not.
 2. **Only a closed loop counts as done**: after changing code you must run `node harness/capture.mjs <name>`,
    look at the shots yourself, and self-assess honestly against the skill's standards. **No screenshot evidence, no claiming it's done.**
+   Past the first round, shoot it `--against` the last one: judging a new frame against your memory
+   of the old one is how a regression survives a review that looked at it.
    The single-file HTML is part of done, not a follow-up — a passing `verify` writes it for you, and
    `export.mjs --check` fails if a module world has none.
 3. **Pure-code assets**: no external GLTF/texture libraries. Form = procedural geometry + CSG + shaders, characters = mannequin-js.
@@ -58,6 +60,15 @@ node harness/serve.mjs                      # local static server (open http://l
 node harness/create.mjs <name> --type scene --brief "..."
 node harness/capture.mjs <name> --shots 4   # orbit shots; --arc a0,a1 for walled scenes; --at 0,0.5,0.9 for timelines; --after s to simulate first
 node harness/capture.mjs <name> --hero      # ONE frame at 1920×1080 — the look-before-you-call-it-done shot
+node harness/capture.mjs <name> --against   # the same frames again, beside last round's, with a
+                                            #   number on each. Shots are overwritten every run, so
+                                            #   without this every round is judged against MEMORY of
+                                            #   the last one — which is how a world lost a starfish
+                                            #   under its own floor for two rounds and nobody noticed
+                                            #   something had stopped being in the picture.
+                                            #   Declare `capture.views` in world.json (named eye/at
+                                            #   viewpoints) so the labels are stable and the
+                                            #   comparison means something.
 node harness/capture.mjs <name> --play 62,250  # PLAYABLE worlds: drive it through pilot.js and shoot at those
                                             #   simulated seconds. Without it a game is only ever photographed
                                             #   standing still on its first frame — two of the games in here have
