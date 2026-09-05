@@ -68,7 +68,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openWorld, step, drive, worldNameFromArg } from './lib.mjs';
 import { composeSheet } from './sheet.mjs';
-import { stashPrevious, diffPairs, report } from './compare.mjs';
+import { stashPrevious, diffPairs, report, verdict } from './compare.mjs';
+import { orbitProbe } from './query.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -185,9 +186,39 @@ if (hero) {
   } else {
     const arc = opt('--arc', null)?.split(',').map(Number) ?? record.capture?.arc;
     const [a0, a1] = arc ?? [0, 360 - 360 / shots];          // no arc anywhere = the full circle
-    for (let i = 0; i < shots; i++) {
-      const az = a0 + ((a1 - a0) / Math.max(1, shots - 1)) * i;
-      plan.push({ label: `az${Math.round(az)}`, apply: () => page.evaluate((a) => window.__orbit(a), az) });
+    const azimuths = [];
+    for (let i = 0; i < shots; i++) azimuths.push(a0 + ((a1 - a0) / Math.max(1, shots - 1)) * i);
+    // Before shooting a circle, ask whether the circle is inside the building. A world that has
+    // declared an arc or named views has already answered; everything else gets one ray per
+    // azimuth, which is cheaper than one screenshot (docs/principles.md — the probe exists
+    // because a camera inside a wall and a camera looking at a wall render the same rectangle).
+    let radius = null;
+    if (!arc) {
+      const probe = await orbitProbe(page, azimuths);
+      const blocked = probe.at.filter((x) => x.blocker);
+      if (blocked.length) {
+        radius = probe.radius;
+        const list = blocked.map((b) => `${Math.round(b.az)}° (${b.blocker})`).join(', ');
+        console.log(`\nthis world is walled: ${blocked.length}/${azimuths.length} orbit positions `
+          + `at r=${probe.r0} look through something — ${list}`);
+        const advice = '  Declare `capture.views` (or `capture.arc`) in world.json so this world '
+          + 'is judged by frames somebody chose — an orbit is a guess about an interior.';
+        if (radius && probe.stillBlocked === 0) {
+          console.log(`  shooting at r=${radius} instead, which is clear from every angle.`);
+        } else if (radius) {
+          console.log(`  shooting at r=${radius}, the best available — ${probe.stillBlocked} of `
+            + `${azimuths.length} still look through something.`);
+        } else {
+          console.log('  no radius improves it; these frames are photographs of walls.');
+        }
+        console.log(advice);
+      }
+    }
+    for (const az of azimuths) {
+      plan.push({
+        label: `az${Math.round(az)}`,
+        apply: () => page.evaluate(([a, r]) => window.__orbit(a, null, r), [az, radius]),
+      });
     }
   }
 }
@@ -226,7 +257,9 @@ if (against) {
       title: `${name}  —  this round against the last`,
       cells,
       blocks: [{ table: diffs.map((d) => [d.label,
-        d.error ? d.error : `${(d.moved * 100).toFixed(1)}% of pixels moved`]) }],
+        d.error ? d.error
+          : `${(d.moved * 100).toFixed(1)}% of pixels moved · ${(d.mean * 100).toFixed(2)}% mean change`,
+        verdict(d)]) }],
     }));
   }
 }

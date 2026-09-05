@@ -30,11 +30,21 @@ const dir = path.join(ROOT, 'worlds', name);
 
 await fs.mkdir(dir, { recursive: false }).catch(() => { console.error(`worlds/${name} already exists`); process.exit(1); });
 
+// No `budget` is scaffolded, on purpose. A budget is a DECLARED INTENT that verify measures you
+// against, exactly like `key` — and a number nobody chose is not an intent. The scaffolded
+// 300k/300 was blown by the first real scene on its first run (858 draw calls), so every world
+// began life failing a gate on a figure its author had never seen. `verify` now reports what it
+// measured and asks you to write it down, which is the same contract the right way round.
 await fs.writeFile(path.join(dir, 'world.json'), JSON.stringify({
   name, title: name[0].toUpperCase() + name.slice(1), type, format: 'module',
   entry: 'main.js', brief, key,
-  budget: { tris: 300000, drawCalls: 300 },
 }, null, 2) + '\n');
+
+// refs/ is git-ignored (docs/principles.md workflow 2), so a photograph can never quietly become
+// an asset. It exists from the start because the step that needs it is step ONE — judging your
+// blocking against your memory of a real place is optimising a target that does not exist.
+await fs.mkdir(path.join(dir, 'refs'), { recursive: true });
+await fs.writeFile(path.join(dir, 'refs', '.gitkeep'), '');
 
 await fs.writeFile(path.join(dir, 'main.js'), `import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -92,3 +102,7 @@ export default function createWorld(container) {
 await import('./catalog.mjs');   // regenerates worlds/index.json
 console.log(`created worlds/${name}/  (type: ${type})`);
 console.log(`next: node harness/capture.mjs ${name}`);
+console.log('  · if this world has an inside — a room, a hall, a cabin — capture will say so and');
+console.log('    ask for `capture.views` in world.json. An orbit is a guess about an interior.');
+console.log(`  · drop reference photographs in worlds/${name}/refs/ and shoot`);
+console.log(`    \`node harness/capture.mjs ${name} --ref refs/<file>\` — they land in the same sheet.`);

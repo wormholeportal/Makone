@@ -11,6 +11,7 @@
 // Routine steps (looped):  {go:[x,z]} {face:[x,z]} {wait:sec,pose?,face?} {grab:obj} {put:[x,y,z]}
 //                          {sit:{x,z,yaw,hold}}     — empty routine = free wander on the navmesh.
 import * as THREE from 'three';
+import { mergeAll } from './forms.js';
 import { Male, Female } from 'mannequin-js/src/mannequin.js';
 import { renderer as _mjsRenderer } from 'mannequin-js/src/scene.js';
 
@@ -247,4 +248,227 @@ export function World(cfg) {
   }
   function tick(dt) { dt = Math.min(dt, 0.05); for (const a of actors) update(a, dt); }
   return { tick, spawn, actors, nav, addCollider, actorsNear, colliders };
+}
+
+/* ===========================================================================
+ * Crowd — a hundred people for five draw calls.
+ *
+ * `World` above gives you a PERSON: mannequin-js, articulated, poseable, able to sit down and
+ * pick a tray up. It costs about thirty draw calls. That number is the real ceiling on every
+ * crowd scene in this repo and it is not a small one — a station concourse built against a
+ * reference photograph with seventy-eight figures in it shipped with twelve, because thirteen
+ * mannequins were already 390 draw calls and the world had a building to pay for too. The
+ * missing density was the single biggest visible gap between the render and the reference.
+ *
+ * So: a second kind of figure, for the ones you are never going to look at closely. One low-poly
+ * body, one InstancedMesh for the skin/hair/legs and one for the coat, a per-instance gait phase,
+ * and the walk done in the vertex shader by rotating tagged limbs about the hip and the shoulder.
+ * A hundred of them is two draw calls and about 26k triangles, and they walk a waypoint graph
+ * generated from the same `zone` + `obstacles` rectangles `World` already takes.
+ *
+ *   import { Crowd } from '/runtime/actors.js';
+ *   const crowd = Crowd({ scene, count: 60, zone, obstacles });
+ *   const crowd = Crowd({ ..., palette: { coat: [...], skin: [...] } });   // dress your own
+ *   crowd.tick(dt);                       // in renderFrame
+ *
+ * Use both in one world: `World` for the three people who do something (the barista, the man
+ * asleep on the bench), `Crowd` for the sixty who are just there. That is also the honest
+ * division — a background figure that walks a line and never turns its head does not need
+ * shoulders that work, and a crowd of them reads as a crowd, which is the whole job.
+ *
+ * Facing is +X. Feet are at y = 0.
+ * =========================================================================== */
+
+const LIMB = { BODY: 0, LEG_L: 1, LEG_R: 2, ARM_L: 3, ARM_R: 4 };
+const UP_Y = new THREE.Vector3(0, 1, 0);
+const HIP_Y = 0.88, SHOULDER_Y = 1.42;
+
+/** One figure, in parts. Each part carries a limb tag (for the gait) and a SLOT — which of the
+ *  five things on a person it is. The slot is what carries colour, per person, at draw time; the
+ *  geometry carries none, so a crowd is not one author's idea of a face repeated N times. */
+function crowdParts(THREE_) {
+  const parts = [];
+  const push = (geo, limb, slot) => {
+    const n = geo.attributes.position.count;
+    geo.setAttribute('limb', new THREE_.BufferAttribute(new Float32Array(n).fill(limb), 1));
+    parts.push({ geo, slot });
+    return geo;
+  };
+  const cyl = (r0, r1, h, x, y, z, seg = 7) =>
+    new THREE_.CylinderGeometry(r0, r1, h, seg).translate(x, y + h / 2, z);
+  // SCALE BEFORE TRANSLATE — the other order scales the offset too, and a head authored at
+  // y = 1.66 then scaled 1.12 in y ends up at 1.86, floating a hand's width above its neck.
+  const blob = (r, seg, ring, sx, sy, sz, y0) =>
+    new THREE_.SphereGeometry(r, seg, ring).scale(sx, sy, sz).translate(0, y0, 0);
+
+  for (const s of [-1, 1]) {
+    const limb = s < 0 ? LIMB.LEG_L : LIMB.LEG_R;
+    push(cyl(0.085, 0.070, 0.86, 0, 0.02, s * 0.105), limb, 'trousers');
+    push(new THREE_.BoxGeometry(0.25, 0.07, 0.10).translate(0.03, 0.035, s * 0.105), limb, 'shoes');
+  }
+  push(blob(0.20, 9, 6, 0.82, 0.62, 1.02, 0.90), LIMB.BODY, 'trousers');
+  push(blob(0.30, 10, 7, 0.54, 0.92, 0.80, 1.22), LIMB.BODY, 'coat');
+  push(blob(0.24, 10, 6, 0.58, 0.42, 1.02, 1.40), LIMB.BODY, 'coat');
+  for (const s of [-1, 1]) {
+    const limb = s < 0 ? LIMB.ARM_L : LIMB.ARM_R;
+    push(cyl(0.055, 0.048, 0.66, 0, 0.76, s * 0.245), limb, 'coat');
+    push(new THREE_.SphereGeometry(0.055, 7, 5).translate(0, 0.76, s * 0.245), limb, 'skin');
+  }
+  push(cyl(0.052, 0.052, 0.10, 0, 1.52, 0), LIMB.BODY, 'skin');
+  push(blob(0.105, 12, 9, 0.92, 1.12, 0.86, 1.66), LIMB.BODY, 'skin');
+  push(blob(0.110, 12, 9, 0.94, 1.00, 0.90, 1.69).translate(-0.012, 0, 0), LIMB.BODY, 'hair');
+  return parts;
+}
+
+/** The default wardrobe: five slots, each a list drawn from per person. It exists so that
+ *  `Crowd({scene, count, zone})` produces a crowd rather than a uniform, and so that a world with
+ *  its own idea — a hospital, a regiment, a beach — passes `palette` and gets it. */
+const CROWD_PALETTE = {
+  coat: [0x8e9bb4, 0xb09a80, 0x6f8f7a, 0xc08a80, 0x9aa2ad, 0xd8cdb6, 0x7d8ea8, 0xa8917a,
+    0x5f6b7d, 0x9d7f6a, 0x7f8a6f, 0xc4b9a4],
+  trousers: [0x40464f, 0x2f3439, 0x5a5245, 0x37414d, 0x6b6255, 0x4a4a4e, 0x2b3138],
+  skin: [0xd9b28f, 0xc99a74, 0xa9754f, 0x8a5a3a, 0x66422b, 0xefc9a6, 0xb98a62],
+  hair: [0x22180f, 0x120e0b, 0x3d2a18, 0x6b5236, 0x8f7a55, 0x554e48, 0x9a958e],
+  shoes: [0x16181b, 0x231d18, 0x2c2e31],
+};
+
+/** The limb rotation, as a vertex-shader patch. Applied to the visible material and, through
+ *  three's own instancing path, to the shadow — a crowd whose shadows stand still is worse than
+ *  a crowd with no shadows, because the eye finds the disagreement before it finds the legs. */
+function gaitPatch(sh) {
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', `#include <common>
+attribute float limb;
+attribute vec2 gait;                       // x: phase, y: amplitude (0 = standing still)
+vec3 swing(vec3 p, float pivotY, float a) {
+  float c = cos(a), s = sin(a);
+  vec2 v = vec2(p.x, p.y - pivotY);
+  return vec3(v.x * c + v.y * s, -v.x * s + v.y * c + pivotY, p.z);
+}`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+  {
+    float side = (limb == 1.0 || limb == 4.0) ? 1.0 : -1.0;
+    if (limb == 1.0 || limb == 2.0) transformed = swing(transformed, ${HIP_Y}, sin(gait.x) * side * gait.y * 0.42);
+    else if (limb == 3.0 || limb == 4.0) transformed = swing(transformed, ${SHOULDER_Y}, sin(gait.x) * side * gait.y * 0.24);
+    transformed.y -= gait.y * 0.02 * (0.5 - 0.5 * cos(2.0 * gait.x));
+  }`);
+}
+
+export function Crowd(cfg) {
+  const {
+    scene, count = 40, zone, obstacles = [], y = 0, step = 2.2, radius = 0.5,
+    height = [1.58, 1.86], speed = [0.85, 1.35], rng = Math.random,
+  } = cfg;
+  const palette = { ...CROWD_PALETTE, ...(cfg.palette || {}) };
+  if (cfg.tints) palette.coat = cfg.tints;                 // the common case, spelled short
+
+  // ---- the waypoint graph, straight out of the rectangles the world already declared
+  const free = (x, z) => !obstacles.some((o) => x >= o.x0 - radius && x <= o.x1 + radius
+    && z >= o.z0 - radius && z <= o.z1 + radius);
+  const nodes = [];
+  for (let x = zone.x0 + step / 2; x <= zone.x1; x += step) {
+    for (let z = zone.z0 + step / 2; z <= zone.z1; z += step) if (free(x, z)) nodes.push([x, z]);
+  }
+  if (!nodes.length) throw new Error('Crowd: the zone has no free waypoints — every candidate '
+    + 'point is inside an obstacle. Widen `zone`, shrink `radius`, or use a smaller `step`.');
+  const near = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) < step * 1.6;
+  const edges = nodes.map((n, i) => nodes.reduce((acc, m, j) => {
+    if (i !== j && near(n, m) && free((n[0] + m[0]) / 2, (n[1] + m[1]) / 2)) acc.push(j);
+    return acc;
+  }, []));
+
+  // ---- one InstancedMesh per colour slot
+  const parts = crowdParts(THREE);
+  const slots = [...new Set(parts.map((p) => p.slot))];
+  const meshes = slots.map((slot) => {
+    const geo = mergeAll(parts.filter((p) => p.slot === slot).map((p) => p.geo));
+    // The geometry carries NO colour: instanceColor multiplies into a white material, so every
+    // slot is dressed per person. Baking colours into the vertices is what makes a crowd of one.
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
+    mat.onBeforeCompile = gaitPatch;
+    mat.customProgramCacheKey = () => 'crowd-gait';
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.name = `crowd:${slot}`;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;                            // they move; the bounds are the zone
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
+    const gait = new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2);
+    geo.setAttribute('gait', gait);
+    mesh.userData.gait = gait;
+    mesh.userData.slot = slot;
+    scene.add(mesh);
+    return mesh;
+  });
+
+  // ---- the people
+  const pickN = (a, b) => a + rng() * (b - a);
+  const M = new THREE.Matrix4(), Q = new THREE.Quaternion();
+  const V = new THREE.Vector3(), S = new THREE.Vector3(), tint = new THREE.Color();
+  const agents = [];
+  for (let i = 0; i < count; i++) {
+    const at = (rng() * nodes.length) | 0;
+    agents.push({
+      i: at, prev: at, x: nodes[at][0], z: nodes[at][1], goal: null,
+      yaw: rng() * Math.PI * 2, phase: rng() * 6.283, amp: 0, wait: rng() * 5,
+      speed: pickN(speed[0], speed[1]), scale: pickN(height[0], height[1]) / 1.78,
+    });
+    for (const mesh of meshes) {
+      const list = palette[mesh.userData.slot] || [0xffffff];
+      tint.setHex(list[(rng() * list.length) | 0]);
+      mesh.setColorAt(i, tint);
+    }
+  }
+  for (const mesh of meshes) mesh.instanceColor.needsUpdate = true;
+
+  function nextNode(a) {
+    const opts = edges[a.i];
+    if (!opts.length) return;
+    const fwd = opts.filter((j) => j !== a.prev);
+    const pool = fwd.length && rng() < 0.88 ? fwd : opts;
+    a.prev = a.i;
+    a.i = pool[(rng() * pool.length) | 0];
+    a.goal = nodes[a.i];
+  }
+
+  function tickCrowd(dt) {
+    dt = Math.min(dt, 0.05);
+    for (let k = 0; k < agents.length; k++) {
+      const a = agents[k];
+      if (!a.goal) {
+        if (a.wait > 0) { a.wait -= dt; a.amp += (0 - a.amp) * Math.min(1, dt * 4); }
+        else nextNode(a);
+      } else {
+        const dx = a.goal[0] - a.x, dz = a.goal[1] - a.z;
+        if (Math.hypot(dx, dz) < 0.35) { a.goal = null; a.wait = rng() < 0.3 ? 1 + rng() * 5 : 0; }
+        else {
+          let dth = Math.atan2(dz, dx) - a.yaw;
+          while (dth > Math.PI) dth -= 6.28318;
+          while (dth < -Math.PI) dth += 6.28318;
+          a.yaw += Math.max(-2.6 * dt, Math.min(2.6 * dt, dth));
+          const v = a.speed * Math.min(1, a.amp + 0.3);
+          a.x += Math.cos(a.yaw) * v * dt;
+          a.z += Math.sin(a.yaw) * v * dt;
+          a.amp += (1 - a.amp) * Math.min(1, dt * 3.5);
+          a.phase += v * 3.3 * dt;
+        }
+      }
+      // three.js instances rotate about +Y from +Z, and this figure faces +X
+      Q.setFromAxisAngle(UP_Y, -a.yaw);
+      M.compose(V.set(a.x, y, a.z), Q, S.setScalar(a.scale));
+      for (const mesh of meshes) {
+        mesh.setMatrixAt(k, M);
+        const g = mesh.userData.gait.array;
+        g[k * 2] = a.phase;
+        g[k * 2 + 1] = a.amp;
+      }
+    }
+    for (const mesh of meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.userData.gait.needsUpdate = true;
+    }
+  }
+
+  tickCrowd(0);
+  return { tick: tickCrowd, agents, meshes, nodes, edges };
 }

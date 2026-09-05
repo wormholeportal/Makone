@@ -80,15 +80,42 @@ export async function diffPairs(page, outDir, labels) {
 }
 
 /** One line per viewpoint. Deliberately no verdict: "31% moved" is a fact, "regressed" would be
- *  a guess, and the point of putting the two frames side by side is that YOU make that call. */
+ *  a guess, and the point of putting the two frames side by side is that YOU make that call.
+ *
+ *  BOTH numbers are printed, because `moved` alone lies in both directions and it lied in both
+ *  during one session: deepening the contrast of a floor inlay across five viewpoints reported
+ *  "0.0% — identical" while the change was plainly visible, and adding twenty-six suitcases, seven
+ *  trolleys and a queue barrier to a hall reported "1.1% — barely moved". `moved` counts pixels
+ *  past a threshold, so a small change spread over the whole frame scores zero and a large change
+ *  confined to small objects scores almost zero. `mean` is the average change over the frame and
+ *  catches the first; the pair together tells you WHICH KIND of change happened:
+ *
+ *      moved high, mean high   the whole picture is different
+ *      moved high, mean low    something moved; the rest held still
+ *      moved low,  mean high   a global shift — exposure, palette, a material
+ *      moved low,  mean low    nothing happened
+ *
+ *  So "identical" is only claimed when both are at the floor. */
 export function report(diffs) {
   const w = Math.max(...diffs.map((d) => d.label.length));
   return diffs.map((d) => {
     if (d.error) return `  ${d.label.padEnd(w)}  —  ${d.error}`;
     const pct = (d.moved * 100).toFixed(1) + '%';
-    const note = d.moved < 0.002 ? 'identical'
-      : d.moved < 0.02 ? 'barely moved'
-        : d.moved > 0.35 ? 'most of the frame' : '';
-    return `  ${d.label.padEnd(w)}  ${pct.padStart(6)} moved   ${note}`;
+    const mean = (d.mean * 100).toFixed(2) + '%';
+    return `  ${d.label.padEnd(w)}  ${pct.padStart(6)} moved  ${mean.padStart(6)} mean   ${verdict(d)}`;
   }).join('\n');
+}
+
+/** The two numbers, read together. Every combination has a sentence: a blank verdict is the one
+ *  outcome a reviewer cannot act on, and the middle of the range is where most real edits land. */
+export function verdict(d) {
+  if (d.error) return d.error;
+  const someMove = d.moved >= 0.02, bigMove = d.moved > 0.35;
+  const shift = d.mean > 0.012;
+  if (!someMove) {
+    if (!shift) return d.moved < 0.002 && d.mean < 0.002 ? 'identical' : 'barely moved';
+    return 'a global shift — exposure, palette or a material';
+  }
+  if (!shift) return 'something moved; the rest held still';
+  return bigMove ? 'most of the frame' : 'a real change over part of the frame';
 }

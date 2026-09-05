@@ -10,6 +10,7 @@
 // Units are metres, and every helper says which way its axis points, because half the cost of
 // assembling an object is finding out that a lathe runs on +Y and a torus on +Z.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -472,4 +473,71 @@ export function grainTexture({ size = 256, repeat = [10, 4], cell = 6, sharp = 0
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeat[0], repeat[1]);
   return tex;
+}
+
+
+// ---------------------------------------------------------------------------
+// assembly
+
+/** Merge a list of geometries into one, having first made them mergeable.
+ *
+ *  Promoted here by the rule of three, several times over: forty-three worlds call
+ *  `mergeGeometries` and seven of them carry their own copy of the same preparation
+ *  (`toNonIndexed`, fill a missing `uv`, drop the odd attribute). The eighth wrote it because
+ *  the seven before it were invisible from where it was standing.
+ *
+ *  What it prevents is not tedium, it is a bad error. `mergeGeometries` requires every geometry
+ *  to agree on two things nobody thinks about while building a room: whether they are INDEXED —
+ *  Box, Sphere, Shape and Cylinder are, Extrude is not — and which ATTRIBUTES they carry. Mix
+ *  them and it does not throw: it logs and returns `null`, which lands in `new THREE.Mesh(null)`
+ *  and surfaces two frames later as
+ *
+ *      TypeError: Cannot read properties of null (reading 'morphAttributes')
+ *
+ *  — a message with nothing in it about geometry, attributes or the line you actually wrote.
+ *
+ *  So: flatten to non-indexed only when the list is mixed (an all-indexed list keeps its index
+ *  and stays smaller), give every geometry the union of the attributes any of them has, and if
+ *  the merge still fails, say which geometry disagreed and how.
+ *
+ *      add('stone', mergeAll(wallParts));
+ *      const withGroups = mergeAll(parts, { groups: true });   // one group per input
+ */
+export function mergeAll(list, { groups = false } = {}) {
+  const geos = (list || []).filter(Boolean);
+  if (!geos.length) return null;
+
+  const anyIndexed = geos.some((g) => g.index);
+  const allIndexed = geos.every((g) => g.index);
+  const flat = anyIndexed && !allIndexed ? geos.map((g) => (g.index ? g.toNonIndexed() : g)) : geos;
+
+  // The union of attributes, and the itemSize each one is used at. A geometry missing one gets
+  // it filled with zeros rather than being dropped from the merge — a bench with no uv should
+  // not cost the wall it is merged with its texture coordinates.
+  const width = new Map();
+  for (const g of flat) {
+    for (const [name, a] of Object.entries(g.attributes)) {
+      if (!width.has(name)) width.set(name, a.itemSize);
+    }
+  }
+  for (const g of flat) {
+    for (const [name, size] of width) {
+      if (!g.attributes[name]) {
+        const n = g.attributes.position.count;
+        g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(n * size), size));
+      }
+    }
+    for (const name of Object.keys(g.attributes)) {
+      if (!width.has(name)) g.deleteAttribute(name);
+    }
+  }
+
+  const merged = mergeGeometries(flat, groups);
+  if (!merged) {
+    const shapes = flat.map((g, i) => `  [${i}] ${g.type} `
+      + `${g.index ? 'indexed' : 'non-indexed'} {${Object.keys(g.attributes).join(', ')}}`);
+    throw new Error(`mergeAll: mergeGeometries refused ${flat.length} geometries even after `
+      + `normalising them. The list was:\n${shapes.join('\n')}`);
+  }
+  return merged;
 }

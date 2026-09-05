@@ -214,8 +214,10 @@ idx.push(a, c, b, b, c, d)   // ❌ normal is -Y. Invisible from above.
 idx.push(a, b, c, b, d, c)   // ✅
 ```
 
-Check it the moment the mesh exists, in one of two ways — both take a minute
-and neither depends on your eyes:
+`verify` now checks this for you: a FrontSide geometry whose winding disagrees with the normals
+stored on it, across a majority of sampled triangles, is reported in `warnings`. Check it yourself
+the moment the mesh exists in one of two ways — both take a minute and neither depends on your
+eyes:
 
 ```js
 // 1. does a ray from above hit it at all?
@@ -494,6 +496,48 @@ Sound itself is fine, and it is built the same way as everything else in this re
 from the world's own numbers, never sampled (docs/architecture.md D4). A recording would be an
 external asset *and* a different instrument from the one on screen.
 
+### E18. A metal with nothing to reflect renders black
+
+`metalness` is not a slider from "matte" to "shiny" — it is a statement that this surface has no
+diffuse response at all and shows you only what is around it. Give it nothing to be around and
+the answer is nothing: bronze, brass and painted steel all come out **black**, at every light
+level, however many lights you add.
+
+The reason it costs an hour rather than a minute is that it does not look like a material bug. A
+black clock in a lit hall reads as a lighting problem, so the next hour goes into the key and the
+fill, and every one of them makes it worse.
+
+```js
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(skyScene, 0.04).texture;   // a two-colour gradient sphere is enough
+scene.environmentIntensity = 0.3;                              // it is a light as well as a mirror
+```
+
+`verify` now says so: any material over `metalness` 0.5 in a scene with no `environment` and no
+`envMap` is reported in `warnings`. Thirteen worlds in this repo were rendering their metals black
+when that check was first run.
+
+### E19. A uniform added in `onBeforeCompile` belongs to the PROGRAM, not to the material
+
+`customProgramCacheKey` decides which materials share a compiled program. Return the same key from
+five materials and they share one — and they share the uniform objects that `onBeforeCompile`
+attached to it, so four of them silently render with the fifth one's values.
+
+It fails in the worst possible way: not an error, not a wrong picture, but *no change at all*, so
+the conclusion is "the injection is not working" and the next hour goes into the injection, which
+was fine the whole time.
+
+```js
+// the numbers ARE the variant — compile them into the source, and key the cache by them
+.replace('#include <color_fragment>', '#include <color_fragment>\n'
+  + `diffuseColor.rgb *= mix(${(1 - strength).toFixed(4)}, ${(1 + strength).toFixed(4)}, g);`)
+material.customProgramCacheKey = () => `tri:${strength}`;
+```
+
+A texture uniform is the exception and is fine to pass — it is the same object for every material
+that shares the variant. It is the per-material *numbers* that need to be in the key, or in the
+source.
+
 ---
 
 ## Game design axioms (already enforced via workflow)
@@ -605,4 +649,6 @@ patterns**, distilled from real mistakes.
 | A world reports "controls could not be driven", or a device call stalls a run | E17 → nothing a capture cannot hear or see should cost it anything |
 | A window/doorway shows only its own reveal; an interior is invisible | E12 → `depth × tan(angle)` vs aperture; and a hole in a solid is a tunnel |
 | A world that was fine months ago now fails its own declared key | run `node harness/sweep.mjs` — nothing else re-measures the library |
+| A metal renders black and no amount of light fixes it | E18 -> it has nothing to reflect; give the scene an `environment` |
+| A shader patch has NO effect and the injection looks right | E19 -> a shared `customProgramCacheKey` shares the uniforms; bake the numbers in |
 | New game feels like a "tech demo" not a game | Game design Step 0 fail — re-read fantasy-test.md |

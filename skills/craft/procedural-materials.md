@@ -80,6 +80,66 @@ rings. This costs nothing and is the difference between "a bumpy surface" and
 Put large-scale variation somewhere that never repeats — vertex colours — and
 let the map handle only the fine grain.
 
+## 2b. When the geometry has no usable UVs — project the map instead
+
+Everything above assumes the surface has texture coordinates worth tiling on. Merge a wall out of
+`ExtrudeGeometry` and its cornice out of `BoxGeometry` and it does not: the buffer holds three UV
+conventions at once, and no `repeat` makes sense across them. This is why a room assembled from
+primitives reads as smooth cream plaster however good the light is — it is not a lighting problem
+and no amount of key/fill will fix it.
+
+Project the map down the three world axes and blend by the surface normal. No UVs, no seams, and
+the grain is the same size on a wall as on the arch springing out of it — which is the whole
+point, and is also E12's prescription (*a second texture tiled in **world** space*) applied to
+geometry rather than to resolution.
+
+```js
+import { grainTexture, triplanar } from '/runtime/surface.js';
+
+const grain = grainTexture({ seed: 7 });                 // seamless value noise, tiles in world space
+triplanar(stone, { map: grain, scale: 0.42, albedo: 0.13, rough: 0.26 });   // tiles per metre, then swing
+```
+
+`scale` is tiles per metre — 0.42 is one tile every 2.4 m, which is masonry; 1.1 is a painted
+steel grain. `albedo` and `rough` are the swing either side of the material's own values, so zero
+for both is a no-op and you can dial one alone. What it does, under the hood:
+
+```js
+material.onBeforeCompile = (sh) => {
+  sh.uniforms.triMap = { value: grainTex };          // greyscale, no SRGBColorSpace: it is data
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vTriP;\nvarying vec3 vTriN;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vTriP = (modelMatrix * vec4(transformed, 1.0)).xyz;
+      vTriN = normalize(mat3(modelMatrix) * objectNormal);`);
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec3 vTriP; varying vec3 vTriN; uniform sampler2D triMap;
+      float triGrain() {
+        vec3 n = abs(normalize(vTriN)); n /= (n.x + n.y + n.z);
+        return texture2D(triMap, vTriP.zy * SCALE).r * n.x
+             + texture2D(triMap, vTriP.xz * SCALE).r * n.y
+             + texture2D(triMap, vTriP.xy * SCALE).r * n.z;
+      }`)
+    .replace('#include <color_fragment>', `#include <color_fragment>
+      float triG = triGrain();
+      diffuseColor.rgb *= mix(0.87, 1.13, triG);`)
+    .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = clamp(roughnessFactor + (triG - 0.5) * 0.26, 0.04, 1.0);`);
+};
+material.customProgramCacheKey = () => 'tri:0.42:0.13:0.26';   // see the trap below
+```
+
+**Bake the constants into the source; do not pass them as uniforms.** Custom uniforms added in
+`onBeforeCompile` are attached to the *program*, and materials that return the same
+`customProgramCacheKey` share one — so five materials configured with five different strengths all
+got the first one's values, which in one case was a change of nothing at all and read as "the
+injection is not working". Interpolating the numbers into the shader makes each configuration its
+own program, which is what it actually is, and five extra programs cost nothing.
+
+It lives in `runtime/surface.js` rather than `runtime/forms.js` because `forms.js` is pure
+geometry and generated textures by its own charter, and this modifies a *material*.
+
 ## 3. Two settings that do a lot for very little
 
 - **`flatShading: true` on anything that breaks along planes.** Smooth normals

@@ -131,6 +131,40 @@ const merged = BufferGeometryUtils.mergeGeometries([geo1, geo2], true); // with 
 BufferGeometryUtils.computeTangents(geometry);
 ```
 
+### mergeGeometries returns `null` more often than you expect — use `mergeAll`
+
+`mergeGeometries` requires every geometry in the list to agree on two things, and a room built
+out of three.js primitives does not:
+
+| | indexed? | attributes |
+|---|---|---|
+| `BoxGeometry`, `SphereGeometry`, `CylinderGeometry`, `ShapeGeometry` | yes | position, normal, uv |
+| `ExtrudeGeometry`, `.toNonIndexed()` output | **no** | position, normal, uv |
+| anything you build by hand | whatever you set | whatever you set |
+
+Mix them and it does not throw. It logs `mergeGeometries() failed with geometry at index N`,
+returns `null`, and the `null` reaches you as
+
+```
+TypeError: Cannot read properties of null (reading 'morphAttributes')
+    at new Mesh (three.core.js)
+```
+
+— a stack with nothing in it about attributes, indices, or the line you wrote. A wall made of
+`ExtrudeGeometry` merged with its own `BoxGeometry` cornice is enough to produce it.
+
+```javascript
+import { mergeAll } from '/runtime/forms.js';
+
+const wall = mergeAll(parts);              // normalises index + attributes, then merges
+const grouped = mergeAll(parts, { groups: true });
+```
+
+`mergeAll` flattens to non-indexed only when the list is mixed (an all-indexed list keeps its
+index and stays smaller), gives every geometry the union of the attributes any of them carries,
+and — if the merge still fails — throws with each geometry's type, index state and attribute
+list, so the error names the one that disagreed.
+
 ## Morph Targets
 
 ```javascript

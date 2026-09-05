@@ -145,11 +145,16 @@ try {
       };
     };
   })();
-  window.__orbit = (azimuthDeg, elevationDeg = null) => {
+  // `radius` is optional and exists for one case: a world whose camera lives INSIDE it. The
+  // orbit radius is normally whatever distance the author framed from, and in a long room that
+  // is further than the room is wide — so swinging round it walks the camera out through a wall
+  // and photographs the outside of the building. harness/capture.mjs measures that and passes a
+  // radius that stays indoors.
+  window.__orbit = (azimuthDeg, elevationDeg = null, radius = null) => {
     const cam = world.getCamera();
     const target = world.getOrbitControls?.()?.target ?? { x: 0, y: 0, z: 0 };
     const dx = cam.position.x - target.x, dy = cam.position.y - target.y, dz = cam.position.z - target.z;
-    const r = Math.hypot(dx, dz);
+    const r = radius ?? Math.hypot(dx, dz);
     const az = (azimuthDeg * Math.PI) / 180;
     const y = elevationDeg == null ? dy : Math.hypot(r, dy) * Math.sin((elevationDeg * Math.PI) / 180);
     cam.position.set(target.x + r * Math.sin(az), target.y + y, target.z + r * Math.cos(az));

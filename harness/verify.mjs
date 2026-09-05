@@ -4,6 +4,10 @@
 //   node harness/verify.mjs <name> --quick     # ~10s: does it still LOAD, does the console
 //                                              #   stay clean, is the exported bundle current.
 //                                              #   No luma, no budget, no pilot, no export.
+//   node harness/verify.mjs <name> --light     # ~20s: the above PLUS luma/chroma against the
+//                                              #   declared key, at every declared moment.
+//                                              #   No hands, no rows, no frameMs, no export.
+//                                              #   This is the tier for the lighting loop.
 //
 // Checks (pass/fail): loads cleanly, WorldModule contract complete (assertContract runs
 // inside loadWorld — base methods plus whole-or-nothing method families), 6 simulated
@@ -65,6 +69,14 @@ const LUMA = {
 
 const name = worldNameFromArg(process.argv[2]);
 const quick = process.argv.includes('--quick');
+// The tier between the two that already existed, and the one the inner loop actually needs.
+// `--quick` answers "does it still load" and deliberately measures nothing; the full run costs
+// two to four minutes because it drives the controls, walks every row and times fifty frames.
+// Neither is the thing you want after moving a light. Lighting is the one property here with a
+// number on it, and if reading that number costs a coffee then it gets read twice a session and
+// the frame gets tuned by eye in between — which is exactly the drift the key gate exists to
+// stop. This tier loads, samples the declared moments, checks them against the key, and stops.
+const light = process.argv.includes('--light');
 // `--shared` means another render is running beside this one, so frameMs is reported but not
 // enforced. sweep passes it whenever it runs more than one job at a time.
 const shared = process.argv.includes('--shared');
@@ -162,8 +174,12 @@ if (MOMENTS.length) {
     moments.push({ ...m, ...(await sample(0.7)) });
   }
 } else {
-  await step(page, 2);
-  moments.push({ s: 6, name: 'opening', ...(await sample(2)) });
+  // The default moment is six simulated seconds because a world should not be judged on frame
+  // zero. `--light` is only asking where the pixels sit, and two seconds answers that: the frames
+  // are still three, still spread, and the whole tier gets three times cheaper — which is the
+  // difference between measuring the light every time you move it and measuring it twice a day.
+  await step(page, light ? 0.8 : 2);
+  moments.push({ s: light ? 2 : 6, name: 'opening', ...(await sample(light ? 0.5 : 2)) });
 }
 // The same argument as declared moments, on the other axis. A world with more than one
 // viewpoint has more than one value range — a macro of warm wood and a wide shot of a pale
@@ -189,6 +205,21 @@ for (const v of VIEWS) {
 
 const motion = await page.evaluate(() => window.__motion());
 const { luma, chroma } = moments[0];
+
+if (light) {
+  await close();
+  const lit = [...moments.flatMap((m) => keyProblems(m.key || record.key || 'natural', m.luma,
+    MOMENTS.length ? m.name : '')),
+  ...views.flatMap((v) => keyProblems(v.key || record.key || 'natural', v.luma, v.name)),
+  ...errors.map((e) => `console: ${e}`)];
+  console.log(JSON.stringify({
+    world: name, light: true, key: record.key || 'natural', luma, chroma,
+    moments: MOMENTS.length ? moments.map((m) => ({ name: m.name, s: m.s, key: m.key, ...m.luma })) : undefined,
+    views: views.length ? views.map((v) => ({ name: v.name, ...v.luma })) : undefined,
+    pass: lit.length === 0, problems: lit,
+  }, null, 2));
+  process.exit(lit.length ? 1 : 0);
+}
 
 // A world that implements a timeline claims time is an addressable coordinate. Check it.
 let timelineMoves = null;
@@ -327,6 +358,18 @@ if (info.budget?.tris && info.triangles > info.budget.tris)
   problems.push(`triangles ${info.triangles} > budget ${info.budget.tris}`);
 if (info.budget?.drawCalls && info.drawCalls > info.budget.drawCalls)
   problems.push(`drawCalls ${info.drawCalls} > budget ${info.budget.drawCalls}`);
+// A budget is a declared intent, like `key` — so it is not scaffolded, because a number nobody
+// chose is not an intent, and the one that used to be scaffolded was blown by the first real
+// scene on its first run. Instead: measure, and hand the author the line to paste. Set frameMs
+// at two or three times what a quiet machine reports; it moves with the machine.
+if (!info.budget) {
+  frameWarnings.push('no `budget` declared in world.json — measured '
+    + `${info.triangles} triangles, ${info.drawCalls} draw calls, ${frameMs} ms/frame. `
+    + 'Write the ones you mean to hold yourself to: '
+    + `"budget": { "tris": ${Math.ceil(info.triangles * 1.3 / 1000) * 1000}, `
+    + `"drawCalls": ${Math.ceil(info.drawCalls * 1.3 / 10) * 10}, `
+    + `"frameMs": ${Math.ceil(frameMs * 2.5 / 10) * 10} }`);
+}
 // Triangles and draw calls are what a world CONTAINS; frameMs is what it COSTS, and the two
 // come apart. One world sat at 18% of its triangle budget and 41% of its draw calls while
 // taking three times longer per frame than a world a tenth its size — half of it going to one

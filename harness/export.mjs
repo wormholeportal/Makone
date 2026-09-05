@@ -3,7 +3,8 @@
 //   node harness/export.mjs <world>               # -> worlds/<world>/<world>.html
 //   node harness/export.mjs --all                 # every module world
 //   node harness/export.mjs <world> --out ~/Desktop
-//   node harness/export.mjs --check              # gate: every module world has a bundle, and
+//   node harness/export.mjs --check [--changed] # gate: every module world has a bundle, and
+//                                               #   --changed scopes it to what git says you touched
 //                                                #   every bundle matches the source beside it
 //
 // Everything is inlined: three, the runtime, the world's own modules, world.json, and —
@@ -48,10 +49,37 @@ async function cli() {
     // keeps moving: edit main.js, skip verify, commit, and the .html beside it silently becomes
     // a picture of an older world. Every bundle now carries a hash of the sources it was built
     // from, so the gate can tell the difference between absent and stale.
+    // `--changed` scopes the gate to what git says you touched. Without it this is a
+    // repo-wide check, so the first thing a new world's author sees is two OTHER worlds'
+    // bundles going stale — rot they did not cause and cannot judge. A gate that is red for
+    // reasons outside your diff is a gate people learn to ignore, which is the one failure
+    // mode a gate cannot survive.
+    let scope = modules;
+    if (args.includes('--changed')) {
+      // "What you touched" is the working tree plus whatever this branch has that main does not.
+      // Not `HEAD~1`: that window catches the PREVIOUS commit, which is somebody else's
+      // milestone, and the gate goes red for a world you have never opened — which is the exact
+      // failure this flag exists to remove.
+      const { execSync } = await import('node:child_process');
+      const touched = new Set();
+      const git = (cmd) => {
+        try { return execSync(cmd, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+        catch { return ''; }
+      };
+      const lines = git('git status --porcelain')
+        + git('git diff --name-only main...HEAD');
+      for (const line of lines.split('\n')) {
+        const m = line.match(/worlds\/([a-z0-9]+)\//);
+        if (m) touched.add(m[1]);
+      }
+      if (touched.size) scope = modules.filter((w) => touched.has(w.path));
+      console.log(`--changed: ${scope.length} of ${modules.length} worlds `
+        + `(${scope.map((w) => w.path).join(', ') || 'none'})`);
+    }
     const missing = [];
     const stale = [];
     const unstamped = [];
-    for (const w of modules) {
+    for (const w of scope) {
       const dir = path.join(ROOT, 'worlds', w.path);
       const file = path.join(dir, `${w.path}.html`);
       if (!(await fs.stat(file).catch(() => null))) { missing.push(w.path); continue; }
@@ -66,7 +94,7 @@ async function cli() {
       console.error(`${bad.join('\n')}\nrun: node harness/export.mjs --all`);
       process.exit(1);
     }
-    console.log(`all ${modules.length} module worlds have a bundle`
+    console.log(`all ${scope.length} module worlds have a bundle`
       + (unstamped.length
         ? `\n${unstamped.length} built before this check existed and carry no source stamp `
           + `(${unstamped.join(', ')}) — one \`node harness/export.mjs --all\` arms them`

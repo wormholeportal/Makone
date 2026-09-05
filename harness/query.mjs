@@ -62,6 +62,55 @@ export function sceneAudit(page) {
         // normals (grass blades tilted skyward): back faces get those normals inverted and go
         // black. Detect it by comparing the first face's geometric normal against its vertex
         // normals — they only disagree when someone authored them by hand.
+        // E10, made automatic. A hand-built surface has a 50% chance of facing away from you and
+        // every gate stays green when it does: back-face culling makes it invisible, so there is
+        // no console error, the contract is complete, the budget is fine and `luma` sees the sky
+        // filling the hole. The tell is cheap — the triangle's own winding against the normal the
+        // author stored on it. A vault roof shipped like this cast perfect shadows on the floor
+        // and could not be seen from under it; the ceiling read as 100% glass for a whole round.
+        if (m.side === 0 && g?.attributes.normal && g.attributes.position.count >= 9) {
+          // Judged over MANY triangles, not one. A smooth-shaded curved surface averages its
+          // vertex normals, and on a tight radius the normal at vertex 0 can sit 50° off the
+          // first face — which reads as "reversed" from a single sample and is not. A genuinely
+          // reversed winding is reversed everywhere, so the test is a majority across the buffer.
+          const P = g.attributes.position, N = g.attributes.normal;
+          const count = g.index ? g.index.count : P.count;
+          const idx = (k) => (g.index ? g.index.getX(k) : k);
+          const at = (A, i) => [A.getX(i), A.getY(i), A.getZ(i)];
+          const tris = Math.floor(count / 3);
+          const take = Math.min(tris, 24);
+          let against = 0, sampled = 0, sum = 0;
+          for (let t = 0; t < take; t++) {
+            const base = Math.floor((t * tris) / take) * 3;
+            const [ax, ay, az] = at(P, idx(base));
+            const [bx, by, bz] = at(P, idx(base + 1));
+            const [cx, cy, cz] = at(P, idx(base + 2));
+            const ux = bx - ax, uy = by - ay, uz = bz - az;
+            const vx = cx - ax, vy = cy - ay, vz = cz - az;
+            const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+            const fl = Math.hypot(fx, fy, fz);
+            if (fl < 1e-9) continue;
+            // the face's own normal against the AVERAGE of its three vertex normals
+            let nx = 0, ny = 0, nz = 0;
+            for (let k = 0; k < 3; k++) {
+              const [px, py, pz] = at(N, idx(base + k));
+              nx += px; ny += py; nz += pz;
+            }
+            const nl = Math.hypot(nx, ny, nz);
+            if (nl < 1e-9) continue;
+            const d = (fx * nx + fy * ny + fz * nz) / (fl * nl);
+            sampled++; sum += d;
+            if (d < -0.25) against++;
+          }
+          if (sampled >= 6 && against / sampled > 0.9 && sum / sampled < -0.6) {
+            say(o, 'the winding of this geometry is OPPOSITE to the normals stored on it, across '
+              + `${against}/${sampled} sampled triangles: the front face points away from the side `
+              + 'the normals are lit for, so with FrontSide it is invisible from exactly where it '
+              + 'is meant to be seen — while still casting perfect shadows, which is what makes it '
+              + 'survive every other gate. Reverse the triangle order (a, c, b), not the normals '
+              + '(docs/principles.md E10).');
+          }
+        }
         if (m.side === 2 && g?.attributes.normal && g.attributes.position.count >= 3) {
           const P = g.attributes.position, N = g.attributes.normal;
           const idx = (k) => (g.index ? g.index.getX(k) : k);
@@ -84,6 +133,16 @@ export function sceneAudit(page) {
         if (m.map && m.map.colorSpace !== 'srgb') {
           say(o, 'material.map is a colour texture but its colorSpace is not SRGBColorSpace — '
             + 'it will render desaturated and dark.');
+        }
+        // A metal is a mirror. Give it nothing to reflect and it reflects nothing: bronze, brass
+        // and painted steel all render BLACK, and the frame reads as a lighting problem, so the
+        // next hour goes into the lights. One station hall lost its clock, its handrails and its
+        // signage to this and got them all back from four lines of PMREM.
+        if ((m.metalness ?? 0) > 0.5 && !scene.environment && !m.envMap) {
+          say(o, `material.metalness is ${(m.metalness).toFixed(2)} and there is no `
+            + 'scene.environment (and no material.envMap) — a metal with nothing to reflect '
+            + 'renders black however many lights you add. Build one: PMREMGenerator.fromScene() '
+            + 'over a two-colour gradient sphere is enough, and it is what the room is in.');
         }
       }
     });
@@ -225,6 +284,98 @@ export function sightLine(page, from, to, { ignore = 'studio:' } = {}) {
     };
   }, { from, to, ignore });
 }
+
+/** Is the default orbit going to walk out through a wall, and at what radius does it not?
+ *
+ *  `__orbit` swings the camera round the world's own target at the world's own distance, which
+ *  is right for an object on a table and wrong for every interior: a 64 m hall framed from 34 m
+ *  away orbits to 34 m either side of its centre, which is outside the building. The first four
+ *  shots of one such world were photographs of the outside of its south wall, and the command
+ *  that produced them is the one `create.mjs` prints as the next step.
+ *
+ *  So: fire one ray per candidate azimuth from where the camera WOULD be to the target. A blocked
+ *  ray means that frame is inside a wall or looking through one. If any are blocked, walk the
+ *  radius in until none are, and report both — the recovery is used, and the fact that it was
+ *  needed is printed, because the real fix is `capture.views` and only the author can write it. */
+export function orbitProbe(page, azimuths) {
+  return page.evaluate(async ({ azimuths }) => {
+    const T = await import('three');
+    const w = window.__world;
+    const cam = w.getCamera();
+    const tc = w.getOrbitControls?.()?.target ?? { x: 0, y: 0, z: 0 };
+    const target = new T.Vector3(tc.x ?? 0, tc.y ?? 0, tc.z ?? 0);
+    const dy = cam.position.y - target.y;
+    const r0 = Math.hypot(cam.position.x - target.x, cam.position.z - target.z);
+    const kids = w.getScene().children;
+    const NAMED = (o) => { for (let p = o; p; p = p.parent) if (p.name) return p.name; return o.type; };
+    // Only SOLID things block a photograph. A ray fired across a hall hits the dust in its own
+    // light shafts long before it hits a wall, and haze, glass, sprites and additive glow are all
+    // things you can see a room through — counting them said "no radius is clear from any angle"
+    // about a world whose every angle was clear.
+    const solid = (o) => {
+      if (o.isPoints || o.isLine || o.isSprite) return false;
+      for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
+        if (!m) continue;
+        if (m.transparent && (m.opacity ?? 1) < 0.9) return false;
+        if (m.blending === 2 /* AdditiveBlending */) return false;
+        if (m.depthWrite === false) return false;
+        if (m.transmission > 0.5) return false;
+      }
+      return true;
+    };
+    const solidHits = (from, dir, far) => {
+      const rc = new T.Raycaster(from, dir.clone().normalize(), 0, far);
+      return rc.intersectObjects(kids, true)
+        .filter((h) => solid(h.object) && !NAMED(h.object).startsWith('studio:'));
+    };
+    // Two questions, and neither of them is "does the ray to the target hit anything" — for an
+    // object world it always does, and that hit is the picture.
+    //
+    //   1. Did the orbit walk OUTDOORS? Fire a ray straight up. Inside a building you hit a roof;
+    //      outside you hit sky. Only compare against the author's own camera: if they framed from
+    //      indoors and the orbit is outdoors, the circle has left the building. This is the exact
+    //      failure that photographed the outside of a station's south wall four times.
+    //   2. Is there a WALL between the camera and the target? A blocker in the near half of the
+    //      path is an obstruction; one at the far end is the subject.
+    const UP = new T.Vector3(0, 1, 0);
+    const indoors = (p) => solidHits(p, UP, 400).length > 0;
+    const authorIndoors = indoors(cam.position.clone());
+    const posAt = (az, r) => {
+      const a = (az * Math.PI) / 180;
+      return new T.Vector3(target.x + r * Math.sin(a), target.y + dy, target.z + r * Math.cos(a));
+    };
+    const blockerAt = (az, r) => {
+      const p = posAt(az, r);
+      if (authorIndoors && !indoors(p)) return 'outside the building';
+      const dir = target.clone().sub(p);
+      const far = dir.length();
+      if (far < 1e-3) return null;
+      const near = solidHits(p, dir, far - 0.004)[0];
+      // A blocker only counts as a wall when it is much nearer the camera than the target AND
+      // leaves real clearance behind it. Without the second half, a close orbit round any subject
+      // reports the subject as a wall, and the radius search then rejects every radius it tries.
+      const isWall = near && near.distance < far * 0.4 && far - near.distance > 2.0;
+      return isWall ? NAMED(near.object) : null;
+    };
+    const blockedCount = (r) => azimuths.filter((az) => blockerAt(az, r)).length;
+    const at = azimuths.map((az) => ({ az, blocker: blockerAt(az, r0) }));
+    let radius = null, stillBlocked = at.filter((x) => x.blocker).length;
+    if (stillBlocked) {
+      // Take the largest radius that is clear everywhere; failing that, the one that is clear in
+      // the most directions. A partly-better circle is still better than a circle of walls, and
+      // the count is reported either way so nobody mistakes the recovery for a framing.
+      let best = null;
+      for (let f = 0.85; f >= 0.10; f -= 0.05) {
+        const n = blockedCount(r0 * f);
+        if (n === 0) { best = { f, n }; break; }
+        if (!best || n < best.n) best = { f, n };
+      }
+      if (best && best.n < stillBlocked) { radius = +(r0 * best.f).toFixed(3); stillBlocked = best.n; }
+    }
+    return { r0: +r0.toFixed(3), at, radius, stillBlocked };
+  }, { azimuths });
+}
+
 
 /** Every direction from which a point can actually be seen, at a given distance.
  *
